@@ -1,0 +1,8 @@
+opencv-python
+numpy
+pyautogui
+keyboard
+Pillow
+customtkinter
+pywebview
+pygame

@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rebirth Macro</title>
+<style>
+:root{
+  --bg:#050505; --glass:rgba(255,255,255,.045); --glass2:rgba(255,255,255,.075); --line:rgba(255,255,255,.09);
+  --line2:rgba(255,255,255,.16); --text:#f4f4f5; --muted:#a1a1aa; --faint:#5c5c66; --white:#fff;
+  --r:20px; --ease:cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+::selection{background:rgba(255,255,255,.25)}
+::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:8px}::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- animated background */
+.bg{position:fixed;inset:0;z-index:0;overflow:hidden;background:radial-gradient(ellipse at 50% -20%,#1a1a1c 0%,#050505 60%)}
+.blob{position:absolute;border-radius:50%;filter:blur(80px);opacity:.9;will-change:transform}
+.b1{width:620px;height:620px;left:-140px;top:-160px;background:radial-gradient(circle,#ffffff38,#ffffff00 70%);animation:d1 26s ease-in-out infinite alternate}
+.b2{width:520px;height:520px;right:-120px;top:120px;background:radial-gradient(circle,#9a9aa233,#ffffff00 70%);animation:d2 32s ease-in-out infinite alternate}
+.b3{width:700px;height:700px;left:30%;bottom:-360px;background:radial-gradient(circle,#ffffff26,#ffffff00 70%);animation:d3 38s ease-in-out infinite alternate}
+.b4{width:340px;height:340px;left:45%;top:25%;background:radial-gradient(circle,#d4d4d81f,#ffffff00 70%);animation:d4 22s ease-in-out infinite alternate}
+@keyframes d1{to{transform:translate(260px,180px) scale(1.15)}}
+@keyframes d2{to{transform:translate(-300px,160px) scale(.85)}}
+@keyframes d3{to{transform:translate(-220px,-140px) scale(1.1)}}
+@keyframes d4{to{transform:translate(180px,-120px) scale(1.3)}}
+.grain{position:absolute;inset:-50%;opacity:.07;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");animation:grain 1.2s steps(6) infinite}
+@keyframes grain{0%{transform:translate(0,0)}25%{transform:translate(-3%,2%)}50%{transform:translate(2%,-3%)}75%{transform:translate(-2%,-1%)}100%{transform:translate(1%,3%)}}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px);background-size:48px 48px;mask-image:radial-gradient(ellipse at 50% 30%,#000 10%,transparent 70%)}
+/* ascii eye (ui/eye_bg.js); the blobs + grid stay as the fallback when WebGL is missing */
+#eyebg,.eyeshade{display:none}
+body.eye-on #eyebg{display:block;position:absolute;inset:0;width:100%;height:100%}
+body.eye-on .eyeshade{display:block;position:absolute;inset:0;background:radial-gradient(ellipse at 50% 60%,rgba(0,0,0,0) 35%,rgba(0,0,0,.55) 100%)}
+body.eye-on .blob,body.eye-on .grid{display:none}
+body.eye-on .glass{background-color:rgba(6,6,8,.5)}
+body.busy .blob,body.busy .grain,body.busy .pulse::after,body.busy .ring{animation:none!important}
+body.still .blob,body.still .grain,body.still .pulse::after,body.still .ring{animation:none!important}
+
+/* ---------- glass */
+.glass{position:relative;background:linear-gradient(140deg,rgba(255,255,255,.075),rgba(255,255,255,.02) 55%,rgba(255,255,255,.035));
+  backdrop-filter:blur(26px) saturate(130%);-webkit-backdrop-filter:blur(26px) saturate(130%);
+  border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 24px 60px -20px rgba(0,0,0,.75)}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,rgba(255,255,255,.06),transparent 35%)}
+
+/* ---------- layout */
+.app{position:relative;z-index:1;display:grid;grid-template-columns:84px 1fr;height:100%}
+.rail{z-index:20;margin:14px 0 14px 14px;display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:6px}
+.logo{width:46px;height:46px;border-radius:15px;display:grid;place-items:center;font-weight:800;font-size:20px;color:#000;
+  background:linear-gradient(145deg,#fff,#b9b9bf);box-shadow:0 0 26px rgba(255,255,255,.25),inset 0 -2px 4px rgba(0,0,0,.25);margin-bottom:14px}
+.nav{position:relative;display:flex;flex-direction:column;gap:6px}
+.nav .ind{position:absolute;left:0;width:46px;height:46px;border-radius:14px;background:rgba(255,255,255,.1);border:1px solid var(--line2);
+  box-shadow:0 0 22px rgba(255,255,255,.08);transition:transform .45s var(--ease)}
+.nav .ind::before{content:"";position:absolute;left:-12px;top:13px;width:3px;height:20px;border-radius:3px;background:#fff;box-shadow:0 0 10px #fff}
+.nav button{position:relative;width:46px;height:46px;border:0;border-radius:14px;background:transparent;color:var(--faint);cursor:pointer;display:grid;place-items:center;transition:color .25s}
+.nav button:hover{color:var(--muted)}.nav button.on{color:#fff}
+.nav svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tip{position:absolute;z-index:30;left:58px;white-space:nowrap;padding:5px 10px;border-radius:9px;background:rgba(20,20,22,.95);border:1px solid var(--line);color:var(--text);font-size:12px;opacity:0;transform:translateX(-6px);pointer-events:none;transition:.2s}
+.nav button:hover .tip{opacity:1;transform:none}
+.sep{width:30px;height:1px;background:var(--line);margin:12px 0}
+.tiles{display:flex;flex-direction:column;gap:10px}
+.tile{position:relative;width:48px;height:48px;border-radius:15px;overflow:hidden;cursor:pointer;border:1px solid var(--line2);background:#111;transition:transform .25s var(--ease)}
+.tile:hover{transform:scale(1.07)}.tile img{width:100%;height:100%;object-fit:cover;filter:grayscale(.35)}
+.tile i{position:absolute;right:3px;bottom:3px;width:10px;height:10px;border-radius:50%;border:2px solid #000;background:#555}
+.tile i.run{background:#fff;box-shadow:0 0 8px #fff}.tile i.wait{background:#a1a1aa}
+
+main{display:flex;flex-direction:column;min-width:0;padding:14px 14px 14px 18px;gap:14px;height:100%}
+header{display:flex;align-items:center;gap:14px;padding:6px 6px 0}
+header h1{font-size:30px;font-weight:700;letter-spacing:-.02em;background:linear-gradient(180deg,#fff,#9d9da6);-webkit-background-clip:text;color:transparent}
+header p{color:var(--muted);margin-top:8px}
+.pill{margin-left:auto;display:flex;align-items:center;gap:9px;padding:9px 16px;border-radius:999px;font-weight:600;font-size:13px;color:var(--muted)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:#555}
+.pill.run{color:#fff}.pill.run .dot{background:#fff;box-shadow:0 0 10px #fff}
+.pill .ring{position:absolute;inset:-1px;border-radius:inherit;padding:1px;opacity:0;transition:opacity .3s;
+  background:conic-gradient(from var(--a,0deg),transparent 0 60%,#fff 80%,transparent 100%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:spin 2.4s linear infinite}
+.pill.run .ring{opacity:1}
+@property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
+@keyframes spin{to{--a:360deg}}
+
+.pages{flex:1;min-height:0;position:relative}
+.page{position:absolute;inset:0;overflow-y:auto;padding:2px 6px 6px 2px;display:flex;flex-direction:column;gap:14px;
+  opacity:0;transform:translateY(10px);pointer-events:none;transition:opacity .35s var(--ease),transform .45s var(--ease)}
+.page.on{opacity:1;transform:none;pointer-events:auto}
+.card{padding:22px 24px}
+.h{font-size:11px;font-weight:700;letter-spacing:.14em;color:var(--faint);text-transform:uppercase;margin:6px 4px -4px}
+.card h3{font-size:15px;font-weight:650;margin-bottom:4px}
+.sub{color:var(--muted);font-size:12.5px}
+.row{display:flex;align-items:center;gap:14px;margin:10px 0}
+.row>label:first-child{width:150px;color:var(--muted);flex:none}
+
+/* ---------- controls */
+.seg{position:relative;display:inline-flex;padding:4px;border-radius:14px;background:rgba(0,0,0,.35);border:1px solid var(--line)}
+.seg button{position:relative;z-index:1;border:0;background:transparent;color:var(--muted);font:600 13px inherit;font-family:inherit;padding:8px 16px;border-radius:10px;cursor:pointer;transition:color .3s}
+.seg button.on{color:#000}
+.seg .knob{position:absolute;top:4px;bottom:4px;border-radius:10px;background:linear-gradient(180deg,#fff,#d6d6db);box-shadow:0 2px 12px rgba(255,255,255,.25);transition:left .4s var(--ease),width .4s var(--ease)}
+.btn{position:relative;overflow:hidden;border:1px solid var(--line2);border-radius:14px;padding:11px 20px;font:600 14px inherit;font-family:inherit;cursor:pointer;
+  color:var(--text);background:rgba(255,255,255,.06);transition:transform .2s var(--ease),box-shadow .3s,background .3s,opacity .3s;display:inline-flex;align-items:center;gap:10px;justify-content:center}
+.btn:hover{background:rgba(255,255,255,.1);transform:translateY(-1px)}
+.btn:active{transform:translateY(1px) scale(.985)}
+.btn.primary{color:#000;border-color:transparent;background:linear-gradient(180deg,#fff,#d0d0d6);box-shadow:0 8px 30px -8px rgba(255,255,255,.45)}
+.btn.primary:hover{box-shadow:0 10px 40px -6px rgba(255,255,255,.65)}
+.btn::after{content:"";position:absolute;top:0;left:-60%;width:40%;height:100%;transform:skewX(-20deg);background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);transition:left .7s var(--ease)}
+.btn.primary::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,.9),transparent)}
+.btn:hover::after{left:130%}
+.btn:disabled{opacity:.35;pointer-events:none}
+.btn.big{padding:15px 30px;font-size:15px;border-radius:16px;min-width:190px}
+.btn kbd{font:600 11px "Cascadia Mono",Consolas,monospace;padding:2px 7px;border-radius:6px;background:rgba(0,0,0,.12);border:1px solid rgba(0,0,0,.12)}
+.btn:not(.primary) kbd{background:rgba(255,255,255,.07);border-color:var(--line)}
+.btn.stop.live{border-color:rgba(255,255,255,.5);animation:breathe 1.8s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 28px rgba(255,255,255,.25)}}
+.btn.sm{padding:7px 13px;font-size:12.5px;border-radius:11px}
+input[type=text]{width:180px;padding:10px 13px;border-radius:12px;border:1px solid var(--line);background:rgba(0,0,0,.35);color:var(--text);font:14px inherit;font-family:inherit;outline:none;transition:border .25s,box-shadow .25s,background .25s}
+input[type=text]:focus{border-color:rgba(255,255,255,.4);box-shadow:0 0 0 4px rgba(255,255,255,.06);background:rgba(0,0,0,.5)}
+input.wide{width:100%;flex:1}
+input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08em}
+.sw{position:relative;width:44px;height:26px;flex:none;border-radius:99px;background:rgba(255,255,255,.1);border:1px solid var(--line2);cursor:pointer;transition:background .3s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#8a8a93;transition:transform .35s var(--ease),background .3s,box-shadow .3s}
+.sw.on{background:rgba(255,255,255,.85)}.sw.on::after{transform:translateX(18px);background:#000;box-shadow:0 0 0 2px rgba(255,255,255,.4)}
+.opt{display:flex;align-items:center;gap:14px;padding:12px 14px;margin:0 -14px;border-radius:14px;cursor:pointer;transition:background .2s}
+.opt:hover{background:rgba(255,255,255,.04)}.opt .t{flex:1}.opt b{font-weight:600}.opt .sub{display:block}
+
+/* ---------- home */
+.controls{display:grid;grid-template-columns:auto 1fr;gap:14px 22px;align-items:center}
+.controls>label{color:var(--muted)}
+.controls .seg{justify-self:start}
+.desc{color:var(--muted);font-size:12.5px;max-width:640px;min-height:38px;transition:opacity .3s}
+.actions{display:flex;gap:12px;margin-top:6px}
+.accts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.acct{padding:18px 20px;display:grid;grid-template-columns:1fr auto;gap:2px 16px;cursor:pointer;transition:transform .3s var(--ease),border-color .3s}
+.acct:hover{transform:translateY(-2px);border-color:var(--line2)}
+.acct .top{display:flex;align-items:center;gap:9px;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:#555;flex:none}
+.pulse{position:relative}.pulse::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:1px solid #fff;animation:ping 1.6s ease-out infinite}
+@keyframes ping{from{transform:scale(.5);opacity:.9}to{transform:scale(1.6);opacity:0}}
+.dot.run{background:#fff;box-shadow:0 0 10px #fff}.dot.wait{background:#a1a1aa}
+.badge{margin-left:auto;font-size:12px;font-weight:700;padding:4px 10px;border-radius:99px;border:1px solid var(--line2);
+  background:linear-gradient(110deg,#fff 0%,#9b9ba3 40%,#fff 50%,#9b9ba3 60%,#fff 100%);background-size:250% 100%;-webkit-background-clip:text;color:transparent}
+.badge.shine{animation:shine 1.4s var(--ease)}
+@keyframes shine{from{background-position:100% 0}to{background-position:-50% 0}}
+.cash{font-size:38px;font-weight:750;letter-spacing:-.03em;margin-top:6px;background:linear-gradient(180deg,#fff 30%,#a5a5ad);-webkit-background-clip:text;color:transparent;font-variant-numeric:tabular-nums}
+.cash.stale{opacity:.35}
+.st{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stats{color:var(--faint);font-size:12px;margin-top:8px}
+.thumb{grid-row:1/5;grid-column:2;width:92px;height:96px;border-radius:14px;overflow:hidden;border:1px solid var(--line2);background:#0c0c0d;align-self:center}
+.thumb img{width:100%;height:100%;object-fit:cover;filter:grayscale(.3) contrast(1.05)}
+.empty{color:var(--faint);padding:18px 4px}
+
+/* ---------- log */
+.log{height:132px;flex:none;display:flex;flex-direction:column;padding:12px 6px 10px 18px}
+.log .lh{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:700;letter-spacing:.14em;color:var(--faint);margin-bottom:6px}
+.log .lh span{letter-spacing:0;font-size:13px;color:#fff;font-weight:600}
+.log .lh .btn{margin-left:auto;margin-right:10px}
+.lines{flex:1;overflow-y:auto;font:12.5px/1.6 "Cascadia Mono",Consolas,monospace;color:#8b8b94;user-select:text;padding-right:8px}
+.lines div{animation:in .35s var(--ease);white-space:pre-wrap}
+@keyframes in{from{opacity:0;transform:translateX(-6px)}}
+.lines .ok{color:#e4e4e7}.lines .warn{color:#fff;font-weight:700;border-left:2px solid #fff;padding-left:8px;margin-left:-10px}.lines .head{color:#bdbdc4}
+
+/* ---------- calculator */
+.tiles6{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.stat{padding:16px 18px;border-radius:16px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.stat .k{font-size:11px;color:var(--faint);letter-spacing:.1em;text-transform:uppercase;font-weight:700}
+.stat .v{font-size:24px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 26px}
+.grid2 .row>label:first-child{width:160px}
+.imgs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.imgs div{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.imgs .miss{color:#fff;border-color:rgba(255,255,255,.35)}
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;padding:10px 18px;border-radius:12px;z-index:9;transition:.35s var(--ease)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div class="bg"><canvas id="eyebg"></canvas><div class="eyeshade"></div><div class="grid"></div><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="blob b4"></div><div class="grain"></div></div>
+
+<div class="app">
+  <aside class="rail glass">
+    <div class="logo">R</div>
+    <nav class="nav" id="nav"><div class="ind" id="ind"></div></nav>
+    <div class="sep"></div>
+    <div class="tiles" id="tiles"></div>
+  </aside>
+
+  <main>
+    <header>
+      <div><h1 id="title">Home</h1></div>
+      <p id="subtitle"></p>
+      <div class="pill glass" id="pill"><div class="ring"></div><div class="dot"></div><span id="pilltxt">Idle</span></div>
+    </header>
+
+    <div class="pages">
+      <!-- HOME -->
+      <section class="page" data-page="home">
+        <div class="card glass">
+          <div class="controls">
+            <label>Layout</label><div class="seg" data-var="layout" data-opts="single:One Roblox,dual:Two side by side"></div>
+            <label>Mode</label><div class="seg" data-var="mode" data-opts="rebirth:Rebirth,potions:Potions,both:Both"></div>
+            <span></span><div class="desc" id="desc"></div>
+            <span></span>
+            <div class="actions">
+              <button class="btn primary big" id="startBtn" onclick="api('start')">
+                <svg width="13" height="13" viewBox="0 0 12 12"><path d="M2 1.2v9.6L10.5 6z" fill="currentColor"/></svg>Start <kbd id="kStart">F9</kbd></button>
+              <button class="btn big stop" id="stopBtn" onclick="api('stop')">
+                <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="currentColor"/></svg>Stop <kbd id="kStop">F8</kbd></button>
+            </div>
+          </div>
+        </div>
+        <div class="h">Accounts</div>
+        <div class="accts" id="accts"></div>
+      </section>
+
+      <!-- REBIRTH -->
+      <section class="page" data-page="rebirth">
+        <div class="card glass">
+          <h3>Cash rules</h3><p class="sub">Rebirth x10 again and again once the cash reaches the target, buying all upgrades after.</p>
+          <div class="opt" data-sw="use_cash"><div class="t"><b>Use the cash reader</b><span class="sub">Only rebirth once an account has enough cash</span></div><div class="sw"></div></div>
+          <div class="grid2">
+            <div class="row"><label>Start rebirthing at</label><input type="text" data-var="target"></div>
+            <div class="row"><label>Always keep</label><input type="text" data-var="reserve"></div>
+            <div class="row"><label>x10 rebirth costs</label><input type="text" data-var="x10_cost"></div>
+            <div class="row"><label>Upgrades cost about</label><input type="text" data-var="upcost"></div>
+          </div>
+        </div>
+        <div class="card glass">
+          <h3>Per account</h3><p class="sub">Leave blank to use “Start rebirthing at”.</p>
+          <div class="grid2">
+            <div class="row"><label>W1 rebirths at</label><input type="text" data-var="acct.W1" placeholder="shared"></div>
+            <div class="row"><label>W2 rebirths at</label><input type="text" data-var="acct.W2" placeholder="shared"></div>
+          </div>
+          <div class="opt" data-sw="potions_in_rebirth"><div class="t"><b>Check potions in Rebirth mode</b><span class="sub">Every “Potion check every” seconds</span></div><div class="sw"></div></div>
+        </div>
+        <div class="card glass">
+          <h3>Button pictures</h3><p class="sub">Captured in the classic window. Required ones must exist to rebirth.</p>
+          <div class="imgs" id="imgs"></div>
+          <div class="row"><button class="btn sm" onclick="api('classic')">Open classic window to capture</button></div>
+        </div>
+      </section>
+
+      <!-- POTIONS -->
+      <section class="page" data-page="potions">
+        <div class="card glass">
+          <h3>Buy these</h3><p class="sub">Stand next to Merlin's shop. Pictures are captured in the classic window.</p>
+          <div id="pots"></div>
+        </div>
+        <div class="card glass">
+          <div class="opt" data-sw="drink_after"><div class="t"><b>Drink after buying</b><span class="sub">Uses each potion right away</span></div><div class="sw"></div></div>
+          <div class="opt" data-sw="shop_key"><div class="t"><b>Reopen the shop with E</b><span class="sub">If the shop closes (e.g. after rebirthing)</span></div><div class="sw"></div></div>
+        </div>
+      </section>
+
+      <!-- CALCULATOR -->
+      <section class="page" data-page="calc">
+        <div class="card glass">
+          <h3>x10 rebirth calculator</h3>
+          <div class="grid2">
+            <div class="row"><label>Cash</label><input type="text" data-var="calc_cash"></div>
+            <div class="row"><label>Luck now</label><input type="text" data-var="calc_luck"></div>
+            <div class="row"><label>x10 costs</label><input type="text" data-var="x10_cost"></div>
+            <div class="row"><label>Upgrades cost</label><input type="text" data-var="upcost"></div>
+            <div class="row"><label>Keep</label><input type="text" data-var="reserve"></div>
+            <div class="row"><label>Earning / hour</label><input type="text" data-var="calc_earn" placeholder="live estimate"></div>
+          </div>
+          <div class="row" id="usecash"></div>
+          <div class="tiles6" id="calcTiles"></div>
+          <p class="sub" id="calcNote" style="margin-top:14px;white-space:pre-line"></p>
+          <div class="row" style="margin-top:14px"><label>Cash needed for</label><input type="text" data-var="calc_n" style="width:80px"><span class="sub">x10s</span><b id="calcBack" style="font-size:18px;margin-left:8px">—</b></div>
+        </div>
+      </section>
+
+      <!-- WEBHOOK -->
+      <section class="page" data-page="webhook">
+        <div class="card glass">
+          <h3>Discord webhook</h3><p class="sub">Purchases, rebirths, progress reports, failures and a summary when it stops.</p>
+          <div class="row"><label>Webhook URL</label><input type="text" class="wide" data-var="wh_url" placeholder="https://discord.com/api/webhooks/... (hidden unless you click it)"></div>
+          <div class="row"><label>Ping user ID</label><input type="text" data-var="wh_ping" placeholder="optional"></div>
+          <div class="row"><label>Progress every (min)</label><input type="text" data-var="wh_every" style="width:80px"></div>
+          <div class="opt" data-sw="wh_buys"><div class="t"><b>Potion purchases</b></div><div class="sw"></div></div>
+          <div class="opt" data-sw="wh_progress"><div class="t"><b>Rebirths &amp; progress reports</b></div><div class="sw"></div></div>
+          <div class="opt" data-sw="wh_alerts"><div class="t"><b>Failures &amp; alerts</b></div><div class="sw"></div></div>
+          <div class="row"><button class="btn primary sm" onclick="api('test_webhook');toast('Test message sent - check Discord')">Send test message</button></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="page" data-page="settings">
+        <div class="card glass">
+          <h3>Timing</h3>
+          <div class="grid2" id="setGrid"></div>
+        </div>
+        <div class="card glass">
+          <h3>Clicking &amp; recording</h3>
+          <div class="row"><label>Click method</label><div class="seg" data-var="click_method" data-opts="SendInput:SendInput,pyautogui:pyautogui"></div></div>
+          <div class="opt" data-sw="debug_on"><div class="t"><b>Debug recording</b><span class="sub">Saves screenshots of every step to debug/sessions</span></div><div class="sw"></div></div>
+          <div class="opt" id="motion"><div class="t"><b>Reduce motion</b><span class="sub">Stops the background animation</span></div><div class="sw"></div></div>
+          <div class="row"><button class="btn sm" onclick="api('open_debug')">Open debug folder</button><button class="btn sm" onclick="api('classic')">Classic window (captures, teach cash reader)</button></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="log glass">
+      <div class="lh">NOW <span id="stage">Idle</span><button class="btn sm" onclick="document.getElementById('lines').innerHTML=''">Clear</button></div>
+      <div class="lines" id="lines"></div>
+    </div>
+  </main>
+</div>
+<div class="toast glass" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const PAGES=[
+ ["home","Home","pick a layout and mode, then Start",'<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'],
+ ["rebirth","Rebirth","cash rules and button pictures",'<path d="M20 11a8 8 0 0 0-14.9-3.9M4 4v4h4M4 13a8 8 0 0 0 14.9 3.9M20 20v-4h-4"/>'],
+ ["potions","Potions","what to buy from Merlin",'<path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10"/>'],
+ ["calc","Calculator","how far your cash goes in x10 rebirths",'<rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M8.5 6.5h7M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5h.01M8.5 18h.01M12 18h.01M15.5 18h.01"/>'],
+ ["webhook","Webhook","Discord logging",'<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>'],
+ ["settings","Settings","timing, clicking and debugging",'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'],
+];
+let META=null, S={vars:{}}, logN=0, page="home";
+const api=(fn,...a)=>window.pywebview&&window.pywebview.api[fn](...a);
+function toast(t){const e=$("#toast");e.textContent=t;e.classList.add("on");clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove("on"),2200)}
+
+/* ---------- nav */
+PAGES.forEach(([k,name,,icon],i)=>{const b=document.createElement("button");b.dataset.k=k;
+  b.innerHTML=`<svg viewBox="0 0 24 24">${icon}</svg><span class="tip">${name}</span>`;b.onclick=()=>go(k);$("#nav").appendChild(b)});
+function go(k){page=k;const i=PAGES.findIndex(p=>p[0]==k);
+  $$(".nav button").forEach(b=>b.classList.toggle("on",b.dataset.k==k));
+  $("#ind").style.transform=`translateY(${i*52}px)`;
+  $$(".page").forEach(p=>p.classList.toggle("on",p.dataset.page==k));
+  $("#title").textContent=PAGES[i][1];$("#subtitle").textContent=PAGES[i][2]}
+
+/* ---------- segmented controls (sliding knob) */
+function buildSeg(el){el.innerHTML='<div class="knob"></div>'+el.dataset.opts.split(",").map(o=>{const[v,l]=o.split(":");return`<button data-v="${v}">${l}</button>`}).join("");
+  el.querySelectorAll("button").forEach(b=>b.onclick=()=>{setSeg(el,b.dataset.v);S.vars[el.dataset.var]=b.dataset.v;api("set",el.dataset.var,b.dataset.v);if(el.dataset.var=="mode")desc()})}
+function setSeg(el,v){const b=el.querySelector(`button[data-v="${v}"]`);if(!b)return;el.querySelectorAll("button").forEach(x=>x.classList.toggle("on",x==b));
+  const k=el.querySelector(".knob");k.style.left=b.offsetLeft+"px";k.style.width=b.offsetWidth+"px"}
+$$(".seg").forEach(buildSeg);
+
+/* ---------- switches + text inputs bound to App variables */
+function bindSwitches(){$$("[data-sw]").forEach(o=>o.onclick=()=>{const n=o.dataset.sw,v=!S.vars[n];S.vars[n]=v;o.querySelector(".sw").classList.toggle("on",v);api("set",n,v)})}
+function bindInputs(){$$("input[data-var]").forEach(i=>{i.oninput=()=>{clearTimeout(i._t);i._t=setTimeout(()=>{i._t=null;S.vars[i.dataset.var]=i.value;api("set",i.dataset.var,i.value)},250)}})}
+$("#motion").onclick=()=>{const on=!document.body.classList.contains("still");document.body.classList.toggle("still",on);$("#motion .sw").classList.toggle("on",on);localStorage.still=on?"1":""};
+if(localStorage.still){document.body.classList.add("still");$("#motion .sw").classList.add("on")}
+
+/* ---------- numbers */
+const SUF=["","K","M","B","T","Qa","Qi","Sx","Sp","Oc","No","Dc"];
+function fmt(v){if(v==null)return"$ ?";let i=0;while(Math.abs(v)>=1000&&i<SUF.length-1){v/=1000;i++}
+  return"$"+(v<100?(+v.toFixed(2)).toString():v.toFixed(0))+SUF[i]}
+function tween(el,to){if(to==null){el.textContent="$ ?";el._v=null;return}const from=el._v??to;el._v=to;
+  if(from==to){el.textContent=fmt(to);return}const t0=performance.now(),d=900;
+  cancelAnimationFrame(el._raf);const step=t=>{const p=Math.min((t-t0)/d,1),e=1-Math.pow(1-p,3);el.textContent=fmt(from+(to-from)*e);if(p<1)el._raf=requestAnimationFrame(step)};el._raf=requestAnimationFrame(step)}
+
+/* ---------- accounts */
+function renderAccounts(list){
+  const box=$("#accts");
+  if(!list.length){box.innerHTML='<div class="empty">No Roblox windows found - open Roblox and they show up here.</div>';$("#tiles").innerHTML="";return}
+  box.querySelector(".empty")?.remove();
+  const names=list.map(a=>a.name);
+  [...box.children].forEach(c=>{if(!names.includes(c.dataset.n))c.remove()});
+  [...$("#tiles").children].forEach(c=>{if(!names.includes(c.dataset.n))c.remove()});
+  list.forEach(a=>{
+    let c=box.querySelector(`[data-n="${a.name}"]`);
+    if(!c){c=document.createElement("div");c.className="acct glass";c.dataset.n=a.name;c.onclick=()=>api("focus",a.name);
+      c.innerHTML=`<div class="top"><span class="dot"></span>${a.name}<span class="badge"></span></div><div class="cash"></div><div class="st"></div><div class="stats"></div><div class="thumb"><img></div>`;box.appendChild(c)}
+    let t=$("#tiles").querySelector(`[data-n="${a.name}"]`);
+    if(!t){t=document.createElement("div");t.className="tile";t.dataset.n=a.name;t.onclick=()=>api("focus",a.name);t.innerHTML="<img><i></i>";$("#tiles").appendChild(t)}
+    const st=a.state=="run"?"run":a.state=="wait"?"wait":"";
+    c.querySelector(".dot").className="dot "+st+(st=="run"?" pulse":"");
+    t.querySelector("i").className=st;
+    t.title=`${a.name} · ${fmt(a.cash)}${a.rb?" · ★ Rebirth "+a.rb.toLocaleString():""} · ${a.status}`;
+    const b=c.querySelector(".badge");
+    if(a.rb){const txt="★ Rebirth "+a.rb.toLocaleString();if(b.textContent&&b.textContent!=txt){b.classList.remove("shine");void b.offsetWidth;b.classList.add("shine")}b.textContent=txt;b.style.display=""}else b.style.display="none";
+    const cash=c.querySelector(".cash");tween(cash,a.cash);cash.classList.toggle("stale",a.stale);
+    c.querySelector(".st").textContent=a.status+(a.stale?"  ·  can't read the cash":a.cash==null?"  ·  can't read the cash yet":"");
+    c.querySelector(".stats").textContent=[`+${(a.gain||0).toLocaleString()} rebirths`,`${a.potions} potions`,a.rate?`+${fmt(a.rate)}/h`:null].filter(Boolean).join("  ·  ");
+    if(a.thumb&&c._th!==a.thumb){c._th=a.thumb;c.querySelector(".thumb img").src=a.thumb;t.querySelector("img").src=a.thumb}
+  });
+  const u=$("#usecash");const want=names.map(n=>`Use ${n}'s cash`).join("|");
+  if(u._w!==want){u._w=want;u.innerHTML="";names.forEach(n=>{const x=document.createElement("button");x.className="btn sm";x.textContent=`Use ${n}'s cash`;x.onclick=()=>api("use_cash",n);u.appendChild(x)})}
+}
+
+/* ---------- log */
+function addLogs(lines){const box=$("#lines"),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
+  lines.forEach(m=>{const d=document.createElement("div");d.textContent=m;
+    if(m.includes("[!]")||/^(Error|Stopping|Failsafe)/.test(m))d.className="warn";
+    else if(/OK|bought|confirmed|took|is ON|rebirthed|rebirth count/.test(m))d.className="ok";
+    else if(/^(Cycle|Starting|Watching|Cash)/.test(m))d.className="head";box.appendChild(d)});
+  while(box.children.length>400)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
+
+function desc(){const d=$("#desc");if(META)d.textContent=META.modes[S.vars.mode]||""}
+
+/* ---------- sync with Python */
+function applyVars(first){
+  $$(".seg").forEach(el=>setSeg(el,S.vars[el.dataset.var]));
+  $$("[data-sw]").forEach(o=>o.querySelector(".sw").classList.toggle("on",!!S.vars[o.dataset.sw]));
+  $$("input[data-var]").forEach(i=>{if(document.activeElement!==i&&!i._t||first){const v=S.vars[i.dataset.var];if(v!=null&&i.value!==String(v))i.value=v}});
+  $$("[data-pot]").forEach(o=>o.querySelector(".sw").classList.toggle("on",!!S.vars["pot."+o.dataset.pot]));
+  desc();
+}
+async function tick(){
+  try{
+    const s=await api("state",logN);
+    if(s&&s.vars){const first=!S.accounts;S=s;applyVars(first);renderAccounts(s.accounts||[]);
+      if(s.logs.length)addLogs(s.logs);logN=s.log_n;
+      $("#stage").textContent=s.stage||"Idle";
+      const p=$("#pill");p.classList.toggle("run",s.running);
+      document.body.classList.toggle("busy",!!s.running);window.eyeBg&&eyeBg.pause(!!s.running);   /* no background work while the macro runs */
+      $("#pilltxt").textContent=s.running?(PAGES.find(x=>x[0]==S.vars.mode)?.[1]||"Running"):"Idle";
+      if(s.running)$("#pilltxt").textContent={rebirth:"Rebirthing",potions:"Buying potions",both:"Potions + rebirths"}[S.vars.mode];
+      $("#startBtn").disabled=s.running;$("#stopBtn").disabled=!s.running;$("#stopBtn").classList.toggle("live",s.running);
+      const ct=$("#calcTiles"),L={n:"x10 rebirths",reb:"Rebirths",spent:"Total spent",left:"Left over",luck:"Luck after",need:"Next x10 needs"};
+      if(!ct.children.length)ct.innerHTML=Object.keys(s.calc).map(k=>`<div class="stat"><div class="k">${L[k]||k}</div><div class="v" data-c="${k}"></div></div>`).join("");
+      Object.entries(s.calc).forEach(([k,v])=>{const e=ct.querySelector(`[data-c="${k}"]`);if(e&&e.textContent!==v)e.textContent=v});
+      $("#calcNote").textContent=s.calc_note;$("#calcBack").textContent=s.calc_back;
+      $("#imgs").innerHTML=s.images.map(i=>`<div class="${!i.ok&&i.req?"miss":""}">${i.ok?"●":"○"} ${i.label}${!i.ok&&i.req?" · needed":""}</div>`).join("");
+    }
+  }catch(e){console.error(e)}
+  setTimeout(tick,300);
+}
+async function init(){
+  META=await api("meta");
+  $("#kStart").textContent=META.start_key;$("#kStop").textContent=META.stop_key;
+  $("#pots").innerHTML=META.potions.map(([k,n,d])=>`<div class="opt" data-pot="${k}"><div class="t"><b>${n}</b><span class="sub">${d}</span></div><div class="sw"></div></div>`).join("");
+  $$("[data-pot]").forEach(o=>o.onclick=()=>{const n="pot."+o.dataset.pot,v=!S.vars[n];S.vars[n]=v;o.querySelector(".sw").classList.toggle("on",v);api("set",n,v)});
+  $("#setGrid").innerHTML=META.settings.map(([k,l])=>`<div class="row"><label>${l}</label><input type="text" data-var="set.${k}" style="width:100px"></div>`).join("");
+  bindSwitches();bindInputs();go("home");tick();
+}
+window.addEventListener("pywebviewready",init);
+window.addEventListener("resize",()=>$$(".seg").forEach(el=>setSeg(el,S.vars[el.dataset.var])));
+</script>
+<script src="eye_bg.js"></script>
+</body>
+</html>

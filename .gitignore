@@ -1,0 +1,12 @@
+# personal settings (Discord webhook, cash targets) - created by the app on first save
+settings.json
+
+# debug screenshots and logs (show your game, usernames, etc.)
+debug/
+
+# python / misc
+__pycache__/
+*.pyc
+*_backup.py
+*.zip
+images/glyphs_mislabeled/
