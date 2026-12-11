@@ -24,8 +24,20 @@ if not defined BASEPY (
 echo Using Python: %BASEPY%
 "%BASEPY%" -m venv "%VENV%" || goto fail
 
-rem ---- install the packages (again only when requirements.txt changed, e.g. after an update)
+rem ---- get the newest version from GitHub (keeps your settings and your own pictures).
+rem      Everything is inside one ( ) block: cmd reads a block whole, so the update may replace
+rem      this file - if it did, start the new copy and stop this one.
 :check
+if not defined MACRO_UPDATED if exist "%~dp0updater.py" (
+    "%PY%" "%~dp0updater.py"
+    if errorlevel 10 (
+        set "MACRO_UPDATED=1"
+        start "Rebirth Macro" cmd /c ""%~f0""
+        exit /b 0
+    )
+)
+
+rem ---- install the packages (again only when requirements.txt changed, e.g. after an update)
 fc /b "%~dp0requirements.txt" "%VENV%\installed.txt" >nul 2>&1 && goto run
 echo Installing the packages the macro needs...
 "%PY%" -m pip install --upgrade pip --disable-pip-version-check -q

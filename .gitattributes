@@ -1,0 +1,3 @@
+# Windows batch files need CRLF line endings (cmd can misread labels in LF-only files),
+# also inside the ZIPs GitHub makes for downloads and releases.
+*.bat text eol=crlf

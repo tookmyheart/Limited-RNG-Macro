@@ -182,6 +182,24 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
 .tips{color:var(--muted);font-size:12.5px;line-height:1.9}
 .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;padding:10px 18px;border-radius:12px;z-index:9;transition:.35s var(--ease)}
 .toast.on{opacity:1;transform:translate(-50%,0)}
+/* ---------- arrange windows picker */
+.layrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.modal{position:fixed;inset:0;z-index:8;display:grid;place-items:center;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);opacity:0;pointer-events:none;transition:opacity .3s var(--ease)}
+.modal.on{opacity:1;pointer-events:auto}
+.modal .box{width:min(860px,92vw);max-height:86vh;overflow-y:auto;padding:24px 26px;transform:translateY(14px) scale(.98);transition:transform .35s var(--ease)}
+.modal.on .box{transform:none}
+.clients{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin:16px 0 18px}
+.client{position:relative;border:1px solid var(--line);border-radius:16px;padding:10px;cursor:pointer;background:rgba(0,0,0,.25);transition:border-color .2s,transform .25s var(--ease),background .2s}
+.client:hover{transform:translateY(-2px);border-color:var(--line2)}
+.client.on{border-color:rgba(255,255,255,.75);background:rgba(255,255,255,.07)}
+.client .shot{aspect-ratio:16/10;border-radius:10px;overflow:hidden;background:rgba(0,0,0,.5);display:grid;place-items:center;color:var(--faint);font-size:12px}
+.client .shot img{width:100%;height:100%;object-fit:cover}
+.client .cc{font-weight:700;font-size:17px;margin-top:9px}
+.client .wh{color:var(--muted);font-size:12px;margin-top:2px}
+.client .num{position:absolute;top:16px;left:16px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:800;color:#000;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.5);transform:scale(0);transition:transform .3s var(--ease)}
+.client.on .num{transform:scale(1)}
+.modal .foot{display:flex;align-items:center;gap:12px}
+.modal .foot .sub{flex:1}
 </style>
 </head>
 <body>
@@ -207,7 +225,8 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
       <section class="page" data-page="home">
         <div class="card glass">
           <div class="controls">
-            <label>Layout</label><div class="seg" data-var="layout" data-opts="single:One Roblox,dual:Two side by side"></div>
+            <label>Layout</label><div class="layrow"><div class="seg" data-var="layout" data-opts="single:One Roblox,dual:Two side by side,triple:Three side by side"></div>
+              <button class="btn sm" id="arrangeBtn">Arrange windows…</button></div>
             <label>Mode</label><div class="seg" data-var="mode" data-opts="rebirth:Rebirth,potions:Potions,both:Both"></div>
             <span></span><div class="desc" id="desc"></div>
             <span></span>
@@ -332,6 +351,19 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
   </main>
 </div>
 <div class="toast glass" id="toast"></div>
+<div class="modal" id="arrange">
+  <div class="box glass">
+    <h3>Arrange Roblox windows</h3>
+    <p class="sub">Click the clients you want to macro, in order - <b>1</b> goes on the left. Pick one to make it fill the
+      screen, or two or three to put them side by side on your main monitor. The layout on Home switches to match.
+      Clients you don't pick are left alone (and ignored if they end up behind).</p>
+    <div class="clients" id="clients"><div class="empty">Looking for Roblox windows…</div></div>
+    <div class="foot"><span class="sub" id="arrangeNote"></span>
+      <button class="btn sm ghost" id="arrangeRefresh">Refresh</button>
+      <button class="btn sm ghost" id="arrangeCancel">Cancel</button>
+      <button class="btn primary" id="arrangeGo" disabled>Arrange</button></div>
+  </div>
+</div>
 
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -485,6 +517,33 @@ async function init(){
   $("#setGrid").innerHTML=META.settings.map(([k,l])=>`<div class="row"><label>${l}</label><input type="text" data-var="set.${k}" style="width:100px"></div>`).join("");
   bindSwitches();bindInputs();go("home");tick();
 }
+/* ---------- arrange windows */
+let PICK=[];
+const WHERE={visible:"On screen",covered:"Behind other windows",minimised:"Minimized","other monitor":"On your other monitor","other desktop":"On another desktop"};
+async function loadClients(){
+  const box=$("#clients");box.innerHTML='<div class="empty">Looking for Roblox windows…</div>';
+  const list=await api("clients")||[];
+  PICK=PICK.filter(h=>list.some(c=>c.hwnd==h));
+  if(!list.length){box.innerHTML='<div class="empty">No Roblox windows open.</div>';pickNote();return}
+  box.innerHTML="";
+  list.forEach((c,i)=>{const d=document.createElement("div");d.className="client";d.dataset.h=c.hwnd;
+    d.innerHTML=`<div class="shot">${c.thumb?`<img src="${c.thumb}">`:"no preview"}</div><span class="num"></span>
+      <div class="cc">${c.cash!=null?fmt(c.cash):"Roblox "+(i+1)}</div><div class="wh">${WHERE[c.where]||c.where} · ${c.size[0]}×${c.size[1]}${c.cash==null?" · no Limited RNG cash seen":""}</div>`;
+    d.onclick=()=>{const k=PICK.indexOf(c.hwnd);if(k>=0)PICK.splice(k,1);else if(PICK.length<3)PICK.push(c.hwnd);else{toast("Up to 3 windows");return}pickNote()};
+    box.appendChild(d)});
+  pickNote()}
+function pickNote(){
+  $$("#clients .client").forEach(d=>{const k=PICK.indexOf(+d.dataset.h);d.classList.toggle("on",k>=0);d.querySelector(".num").textContent=k>=0?k+1:""});
+  const n=PICK.length;$("#arrangeGo").disabled=!n;
+  $("#arrangeNote").textContent=n?["","Fills your main monitor (One Roblox layout).","Side by side, half the screen each (Two side by side layout).","Side by side, a third of the screen each (Three side by side layout)."][n]:"Pick 1 to 3 clients.";
+  $("#arrangeGo").textContent=n>1?`Arrange ${n} side by side`:n?"Make it full screen":"Arrange"}
+function openArrange(){if(S.running){toast("Stop the macro first");return}PICK=[];$("#arrange").classList.add("on");loadClients()}
+function closeArrange(){$("#arrange").classList.remove("on")}
+$("#arrangeBtn").onclick=openArrange;$("#arrangeCancel").onclick=closeArrange;$("#arrangeRefresh").onclick=loadClients;
+$("#arrange").onclick=e=>{if(e.target.id=="arrange")closeArrange()};
+document.addEventListener("keydown",e=>{if(e.key=="Escape")closeArrange()});
+$("#arrangeGo").onclick=()=>{if(!PICK.length)return;api("arrange",PICK);closeArrange();toast(PICK.length>1?`Arranging ${PICK.length} windows side by side`:"Making it full screen")};
+
 window.addEventListener("pywebviewready",init);
 window.addEventListener("resize",()=>$$(".seg").forEach(el=>setSeg(el,S.vars[el.dataset.var])));
 </script>

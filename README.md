@@ -7,13 +7,16 @@ A Windows macro for the Roblox game Limited RNG. It handles rebirths, potions, o
 - **Potions**: watches Merlin's shop and buys and drinks the potions you turn on.
 - **Both**: watches the shop. When cash reaches your target, it rebirths x10 until it can't afford another, then reopens the shop.
 
-It works with one full-screen Roblox window (`images/fullscreen/`) or two windows side by side (`images/`).
+It works with one full-screen Roblox window (`images/fullscreen/`), two side by side (`images/`) or three side by side (`images/three/`; until you capture pictures for it, it uses the two-side-by-side ones).
+
+**Arrange windows** (Home page): shows every open Roblox client with a preview and its cash, so you can tell them apart. Click 1-3 in order (1 goes on the left) and it lays them out on your main monitor: one fills the screen, two or three share it in equal columns. The layout switches to match. Only Roblox windows you can actually see are used. One that's covered, minimized or on another monitor is ignored.
 
 ## Setup
 Double-click **`Start Macro.bat`**.
 
 - **First time:** it finds Python 3.11-3.13 (or installs Python 3.12 for your user with winget), makes its own `.venv` folder, installs everything in `requirements.txt`, then opens the macro. This takes a few minutes.
 - **After that:** it opens the macro straight away. It only reinstalls if `requirements.txt` changes.
+- **Auto-update:** every time you start it, it checks GitHub for a newer version and installs it before opening (skipped if you're offline). Your `settings.json`, debug recordings and any button picture or cash character you captured yourself are never overwritten. A copy that's a git checkout isn't auto-updated (use `git pull`).
 - If the macro fails to open, the error is shown in a popup and saved to `error.log`.
 
 Everything is in the one window: capture and test button pictures on the **Rebirth** and **Potions** pages, and the cash reader and teach box on **Settings**. **F9** starts and **F8** stops, even while you're in the game.

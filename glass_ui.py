@@ -8,6 +8,7 @@ own thread.
 Run:  double-click 'Start Macro.bat'   (or: py glass_ui.py)
 """
 import base64
+import json
 import os
 import threading
 import time
@@ -53,9 +54,28 @@ class Api:
         app.hide_ui = lambda: self._win and self._win.minimize()   # off the game while capturing / running
         app.show_ui = lambda: self._win and self._win.restore()
         self._app = app
+        self._update_note()
         self._snap()
         self._ready.set()
         root.mainloop()
+
+    def _update_note(self):
+        """Say in the log when Start Macro.bat just updated the macro (see updater.py)."""
+        path = os.path.join(HERE, "update_state.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            return
+        note = st.get("note")
+        if not note:
+            return
+        self._app.log_msg(f"Updated to the newest version ({st.get('sha', '')[:7]}) - {note.get('changed', 0)} file(s) changed.")
+        if note.get("kept"):
+            self._app.log_msg(f"  Kept {len(note['kept'])} of your own picture(s) instead of the downloaded ones.")
+        st.pop("note")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(st, f, indent=1)
 
     def _var(self, name):
         a = self._app
@@ -178,6 +198,25 @@ class Api:
             self._app.teach_text.set(text)
             self._app.teach_cash()
         self._do(run)
+
+    def clients(self):
+        """Every Roblox window, for the Arrange windows picker (runs on the page's thread - it only
+        looks at the windows, it doesn't touch the App)."""
+        out = []
+        for c in rm.roblox_clients(self._app.glyphs if self._app else None):
+            thumb = None
+            if c["small"] is not None:
+                ok, buf = cv2.imencode(".jpg", c["small"], [cv2.IMWRITE_JPEG_QUALITY, 75])
+                thumb = "data:image/jpeg;base64," + base64.b64encode(buf).decode() if ok else None
+            out.append({"hwnd": c["hwnd"], "where": c["where"], "size": list(c["size"]),
+                        "cash": c["cash"], "thumb": thumb})
+        return out
+
+    def arrange(self, hwnds):
+        """Lay the picked Roblox windows out (1 = full screen, 2-3 = side by side, in that order)."""
+        hwnds = [int(h) for h in (hwnds or [])][:3]
+        if hwnds:
+            self._do(lambda: self._app.arrange_windows(hwnds))
 
     def test_webhook(self):
         self._do(self._app.test_webhook)

@@ -7,7 +7,9 @@ Modes (Home page):
     Potions  - watches Merlin's shop and buys/drinks the potions you toggle on
     Both     - watches the shop; when the cash reaches your target it rebirths x10 until it can't
                afford another, then presses E to reopen the shop
-Layouts: One Roblox (full-screen pictures in images/fullscreen) or Two side by side (images/).
+Layouts: One Roblox (full-screen pictures in images/fullscreen), Two side by side (images/) or
+Three side by side (images/three - falls back to the two-side-by-side pictures until you capture
+its own). The "Arrange windows" button on Home lays the Roblox windows out for you.
 
 Setup + run:  double-click 'Start Macro.bat' (installs everything the first time, then opens the UI).
 
@@ -101,8 +103,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMG_DIR = os.path.join(BASE_DIR, "images")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 # Each layout keeps its own pictures - the game scales its menus with the window size.
-LAYOUT_DIRS = {"dual": IMG_DIR, "single": os.path.join(IMG_DIR, "fullscreen")}
-LAYOUT_NAMES = {"single": "One Roblox (focused)", "dual": "Two Roblox side by side"}
+LAYOUT_DIRS = {"dual": IMG_DIR, "single": os.path.join(IMG_DIR, "fullscreen"),
+               "triple": os.path.join(IMG_DIR, "three")}
+LAYOUT_NAMES = {"single": "One Roblox (focused)", "dual": "Two Roblox side by side",
+                "triple": "Three Roblox side by side"}
+LAYOUT_COUNT = {"single": 1, "dual": 2, "triple": 3}
 MODE_NAMES = {"rebirth": "Rebirth loop", "potions": "Potion auto-buy", "both": "Potions + rebirths"}
 for _d in LAYOUT_DIRS.values():
     os.makedirs(_d, exist_ok=True)
@@ -214,8 +219,16 @@ class Stopped(Exception):
 
 
 # ---------------------------------------------------------------- matching
-def img_path(key):
+def save_path(key):
+    """Where a new capture goes: always the current layout's own folder."""
     return os.path.join(_img_dir, key + ".png")
+
+
+def img_path(key):
+    p = os.path.join(_img_dir, key + ".png")
+    if _img_dir == LAYOUT_DIRS["triple"] and not os.path.exists(p):
+        return os.path.join(LAYOUT_DIRS["dual"], key + ".png")   # until three-wide ones are captured
+    return p
 
 
 def best_match(screen_bgr, tpl_bgr, conf, edge_conf, max_diff=None):
@@ -1180,6 +1193,145 @@ def skipped_roblox_note():
     whys = sorted({why for _, _, why in hidden})
     return (f"Ignoring {len(hidden)} hidden Roblox window{'s' if len(hidden) > 1 else ''} ({'; '.join(whys)}). "
             "Bring a window to the front if you want it used.")
+
+
+if IS_WIN:
+    # own copies, so setting argument types here can't change how the rest of the file calls them
+    _u32, _g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    _VP = ctypes.c_void_p
+    for _fn, _res, _args in (
+            (_u32.GetDC, _VP, [_VP]), (_u32.ReleaseDC, ctypes.c_int, [_VP, _VP]),
+            (_u32.PrintWindow, wintypes.BOOL, [_VP, _VP, wintypes.UINT]),
+            (_g32.CreateCompatibleDC, _VP, [_VP]), (_g32.CreateCompatibleBitmap, _VP, [_VP, ctypes.c_int, ctypes.c_int]),
+            (_g32.SelectObject, _VP, [_VP, _VP]), (_g32.DeleteObject, wintypes.BOOL, [_VP]),
+            (_g32.DeleteDC, wintypes.BOOL, [_VP]),
+            (_g32.GetDIBits, ctypes.c_int, [_VP, _VP, wintypes.UINT, wintypes.UINT, _VP, _VP, wintypes.UINT])):
+        _fn.restype, _fn.argtypes = _res, _args
+
+
+def window_snapshot(hwnd):
+    """BGR picture of a window's client area even when it's behind other windows (None if it's
+    minimised or can't be captured)."""
+    if not IS_WIN or _user32.IsIconic(hwnd):
+        return None
+    rc = wintypes.RECT()
+    if not _user32.GetClientRect(hwnd, ctypes.byref(rc)) or rc.right < 50 or rc.bottom < 50:
+        return None
+    w, h = rc.right, rc.bottom
+    hdc = _u32.GetDC(hwnd)
+    mdc = _g32.CreateCompatibleDC(hdc)
+    bmp = _g32.CreateCompatibleBitmap(hdc, w, h)
+    try:
+        _g32.SelectObject(mdc, bmp)
+        if not _u32.PrintWindow(hwnd, mdc, 1 | 2):         # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+            return None
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("w", ctypes.c_long), ("h", ctypes.c_long),
+                        ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("comp", wintypes.DWORD),
+                        ("img", wintypes.DWORD), ("xp", ctypes.c_long), ("yp", ctypes.c_long),
+                        ("used", wintypes.DWORD), ("imp", wintypes.DWORD)]
+        bi = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = np.empty((h, w, 4), np.uint8)
+        if not _g32.GetDIBits(mdc, bmp, 0, h, buf.ctypes.data, ctypes.byref(bi), 0):
+            return None
+        return np.ascontiguousarray(buf[:, :, :3])
+    finally:
+        _g32.DeleteObject(bmp)
+        _g32.DeleteDC(mdc)
+        _u32.ReleaseDC(hwnd, hdc)
+
+
+def work_area():
+    """(x, y, w, h) of the main monitor without the taskbar."""
+    r = wintypes.RECT()
+    if IS_WIN and _user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):    # SPI_GETWORKAREA
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+    return 0, 0, _user32.GetSystemMetrics(0), _user32.GetSystemMetrics(1)
+
+
+def roblox_clients(db=None):
+    """Every Roblox window, wherever it is, for the window picker: list of dicts with hwnd,
+    where it is ('visible', 'covered', 'minimised', 'other monitor', 'other desktop'), its size,
+    the cash it shows (if it's Limited RNG) and a small preview. Left to right, main monitor first."""
+    if not IS_WIN:
+        return []
+    order = []
+    _user32.EnumWindows(_EnumProc(lambda h, _lp: order.append(h) or True), 0)
+    vis, hidden = roblox_windows(with_hidden=True)
+    hidden_why = {h: why for h, _, why in hidden}
+    visible = {h for h, _ in vis}
+    sw, sh = _user32.GetSystemMetrics(0), _user32.GetSystemMetrics(1)
+    out = []
+    for hwnd in order:
+        if not _user32.IsWindowVisible(hwnd) or _window_title(hwnd) != "Roblox":
+            continue
+        l, t, r, b = _frame_rect(hwnd)
+        v = ctypes.c_int(0)
+        try:
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(v), 4)
+        except Exception:
+            pass
+        if _user32.IsIconic(hwnd):
+            where = "minimised"
+        elif v.value:
+            where = "other desktop"
+        elif hwnd in visible:
+            where = "visible"
+        elif l >= sw or r <= 0 or t >= sh or b <= 0 or "off the main" in hidden_why.get(hwnd, ""):
+            where = "other monitor"
+        else:
+            where = "covered"
+        snap = None if where in ("minimised", "other desktop") else window_snapshot(hwnd)
+        cash = small = None
+        if snap is not None:
+            hh, ww = snap.shape[:2]
+            x0, y0, x1, y1 = cash_roi(ww, hh)
+            try:
+                cash = parse_cash(read_text(np.ascontiguousarray(snap[y0:y1, x0:x1, ::-1]),
+                                            db if db is not None else load_glyphs())[0])
+            except Exception:  # noqa - a preview, never worth failing over
+                cash = None
+            small = cv2.resize(snap, (240, max(int(240 * hh / ww), 1)), interpolation=cv2.INTER_AREA)
+        out.append({"hwnd": int(hwnd), "where": where, "size": (r - l, b - t), "pos": (l, t),
+                    "cash": cash, "small": small})
+    out.sort(key=lambda c: (c["where"] == "other monitor", c["pos"][0], c["pos"][1]))
+    return out
+
+
+def arrange_roblox(hwnds, log=print):
+    """Lay the given Roblox windows out on the main monitor, left to right in that order:
+    one fills the screen (maximised), 2-3 share it in equal columns. Brings them to the front.
+    Returns the client rects they ended up with."""
+    hwnds = [h for h in hwnds if _user32.IsWindow(h)][:3]
+    if not hwnds:
+        return []
+    ax, ay, aw, ah = work_area()
+    n = len(hwnds)
+    for i, hwnd in enumerate(hwnds):
+        if _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd):
+            _user32.ShowWindow(hwnd, 9)                          # SW_RESTORE
+            time.sleep(0.25)
+        x0, x1 = ax + aw * i // n, ax + aw * (i + 1) // n
+        wr = wintypes.RECT()
+        _user32.GetWindowRect(hwnd, ctypes.byref(wr))
+        fl, ft, fr, fb = _frame_rect(hwnd)                       # the invisible border around the frame
+        ml, mt, mr, mb = fl - wr.left, ft - wr.top, wr.right - fr, wr.bottom - fb
+        if n == 1:                                               # onto the main monitor, then maximise
+            _user32.SetWindowPos(hwnd, 0, ax - ml, ay - mt, min(aw, 1280) + ml + mr, min(ah, 800) + mt + mb,
+                                 0x0004 | 0x0010)                # SWP_NOZORDER | SWP_NOACTIVATE
+            time.sleep(0.1)
+            _user32.ShowWindow(hwnd, 3)                          # SW_MAXIMIZE
+        else:
+            _user32.SetWindowPos(hwnd, 0, x0 - ml, ay - mt, (x1 - x0) + ml + mr, ah + mt + mb,
+                                 0x0004 | 0x0010)
+    time.sleep(0.3)
+    for hwnd in hwnds:                                           # bring to the front without stealing focus
+        _user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)   # TOPMOST
+        _user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)   # NOTOPMOST
+    rects = [client_rect(h) for h in hwnds]
+    log("Arranged " + ", ".join(f"W{i + 1} {r[2]}x{r[3]}" if r else f"W{i + 1} ?" for i, r in enumerate(rects)))
+    return rects
 
 
 def _covered(rect, above, step=8):
@@ -2596,7 +2748,7 @@ MODE_HELP = {
             "afford another, then presses E to reopen the shop. Stand next to Merlin.",
 }
 MODE_LABELS = {"rebirth": "Rebirth", "potions": "Potions", "both": "Both"}
-LAYOUT_LABELS = {"single": "One Roblox", "dual": "Two side by side"}
+LAYOUT_LABELS = {"single": "One Roblox", "dual": "Two side by side", "triple": "Three side by side"}
 LUCK_PER_X10 = 2.5            # +0.25 luck per rebirth (x2061 -> x2063.5 per x10)
 F_UI_B = "Segoe UI Semibold"
 CALC_KEYS = ("n", "reb", "spent", "left", "luck", "need")
@@ -2638,7 +2790,7 @@ class App:
         self.potions_in_rebirth = tk.BooleanVar(value=False)
         self.drink_after = tk.BooleanVar(value=True)
         self.shop_key = tk.BooleanVar(value=True)
-        self.ref_sizes = {"dual": list(REF_SIZE), "single": None}   # window size each layout's pictures fit
+        self.ref_sizes = {"dual": list(REF_SIZE), "single": None, "triple": None}   # window size each layout's pictures fit
         self.layout = tk.StringVar(value="dual")
         self.mode = tk.StringVar(value="both")
         self.use_cash = tk.BooleanVar(value=True)
@@ -2708,9 +2860,10 @@ class App:
         self.debug_on.set(bool(data.get("debug", True)))
         if isinstance(data.get("ref_size"), list) and len(data["ref_size"]) == 2:
             self.ref_sizes["dual"] = [int(v) for v in data["ref_size"]]
-        single = data.get("ref_size_single")
-        if isinstance(single, list) and len(single) == 2:
-            self.ref_sizes["single"] = [int(v) for v in single]
+        for lay in ("single", "triple"):
+            ref = data.get("ref_size_" + lay)
+            if isinstance(ref, list) and len(ref) == 2:
+                self.ref_sizes[lay] = [int(v) for v in ref]
         wh = data.get("webhook", {})
         self.wh_url.set(str(wh.get("url", "")))
         self.wh_ping.set(str(wh.get("ping", "")))
@@ -2749,6 +2902,7 @@ class App:
             "debug": self.debug_on.get(),
             "ref_size": self.ref_sizes["dual"],
             "ref_size_single": self.ref_sizes["single"],
+            "ref_size_triple": self.ref_sizes["triple"],
             "layout": self.layout.get(),
             "mode": self.mode.get(),
             "cash": {"use": self.use_cash.get(), "target": self.target.get(),
@@ -2793,6 +2947,27 @@ class App:
         where = os.path.relpath(LAYOUT_DIRS[lay], BASE_DIR)
         self.log_msg(f"Layout: {LAYOUT_NAMES[lay]} - using the pictures in the {where} folder. "
                      "Captures now save there too.")
+
+    def arrange_windows(self, hwnds):
+        """Put the picked Roblox windows side by side (or one full screen) and switch the layout."""
+        if self._busy():
+            self.log_msg("Stop the macro before arranging windows.")
+            return
+        hwnds = [int(h) for h in hwnds][:3]
+        if not hwnds:
+            return
+        rects = arrange_roblox(hwnds, self.log_msg)
+        lay = {1: "single", 2: "dual", 3: "triple"}[len(hwnds)]
+        if lay != self.layout.get():
+            self._set_layout(lay)
+        ref = self.ref_sizes.get(lay)
+        got = next((r for r in rects if r), None)
+        if ref and got and (abs(got[2] - ref[0]) > 2 or abs(got[3] - ref[1]) > 2):
+            self.log_msg(f"[!] The windows are now {got[2]}x{got[3]} but your '{LAYOUT_LABELS[lay]}' pictures "
+                         f"came from {ref[0]}x{ref[1]} windows - test them, and capture again any that aren't found.")
+        elif lay == "triple" and not ref:
+            self.log_msg("Three side by side starts with your two-side-by-side pictures. Test them on the "
+                         "Rebirth and Potions pages - any that aren't found, capture again (saved to images/three).")
 
     def _set_mode(self, mode):
         if mode not in MODE_LABELS:
@@ -3065,7 +3240,7 @@ class App:
             top.destroy()
             self.show_ui()
             if cropped is not None:
-                cropped.save(img_path(key))
+                cropped.save(save_path(key))
                 self.log_msg(f"Saved {key}.png ({cropped.size[0]}x{cropped.size[1]})")
                 self._note_capture_window(where)
             else:
@@ -3104,10 +3279,10 @@ class App:
                 lay = self.layout.get()
                 ref = self.ref_sizes[lay]
                 sw = _user32.GetSystemMetrics(0) if IS_WIN else 99999
-                if lay == "dual" and w > sw // 2 + 20:
-                    self.log_msg(f"[!] That came from a {w}x{h} window - too big for 'Two side by side'. "
-                                 "Snap Roblox to half the screen and capture again, or switch to "
-                                 "'One Roblox' for full-screen pictures.")
+                n = LAYOUT_COUNT[lay]
+                if n > 1 and w > sw // n + 20:
+                    self.log_msg(f"[!] That came from a {w}x{h} window - too big for '{LAYOUT_LABELS[lay]}'. "
+                                 "Use Arrange windows on Home to lay them out, then capture again.")
                 elif ref is None:
                     self.ref_sizes[lay] = [w, h]          # first picture for this layout sets its size
                     self._save_settings()
@@ -3201,7 +3376,7 @@ class App:
             "shop_key": self.shop_key.get(),
             "layout": self.layout.get(),
             "ref_size": self.ref_sizes[self.layout.get()],
-            "fit_windows": self.layout.get() == "dual",
+            "fit_windows": self.layout.get() in ("dual", "triple"),
             "use_cash": self.use_cash.get(),
             "target": parse_amount(self.target.get()) or 0.0,
             "targets": {n: parse_amount(v.get()) for n, v in self.acct_targets.items()

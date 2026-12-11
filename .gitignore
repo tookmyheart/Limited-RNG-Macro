@@ -18,3 +18,6 @@ images/glyphs_auto/
 .venv/
 error.log
 .claude/
+# auto-update record (made by updater.py)
+update_state.json
+*.updating
