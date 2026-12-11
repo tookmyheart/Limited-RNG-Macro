@@ -1,5 +1,5 @@
 """
-Rebirth macro (GUI)
+Rebirth macro - the engine. The window is glass_ui.py (a web page in pywebview).
 
 Modes (Home page):
     Rebirth  - Progress -> x10 -> Rebirth -> Confirm -> Upgrades -> Buy Everything I Can -> Sure? -> repeat
@@ -9,12 +9,10 @@ Modes (Home page):
                afford another, then presses E to reopen the shop
 Layouts: One Roblox (full-screen pictures in images/fullscreen) or Two side by side (images/).
 
-Setup:
-    py -m pip install pyautogui opencv-python numpy pillow keyboard mss customtkinter
+Setup + run:  double-click 'Start Macro.bat' (installs everything the first time, then opens the UI).
 
 Usage:
-    1. Run:  py rebirth_macro.py
-    2. Capture each button (Rebirth / Potions pages), Test it, then Start (F9). F8 stops.
+    Capture each button (Rebirth / Potions pages), Test it, then Start (F9). F8 stops.
 """
 
 import collections
@@ -34,11 +32,10 @@ import urllib.request
 import uuid
 
 import cv2
-import customtkinter as ctk
 import keyboard
 import numpy as np
 import pyautogui
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 # Make Windows report real pixel coordinates (must happen before Tk starts)
 try:
@@ -2485,19 +2482,7 @@ class Engine:
                 break
 
 
-# ---------------------------------------------------------------- GUI (customtkinter)
-ctk.set_appearance_mode("dark")
-ICON_FONT = "Segoe Fluent Icons"
-RAIL = "#0d0d14"
-RED = "#f87171"
-PAGES = [("Home", ""), ("Rebirth", ""), ("Potions", ""),
-         ("Calculator", ""), ("Webhook", ""), ("Settings", "")]
-PAGE_SUB = {"Home": "pick a layout and mode, then Start",
-            "Rebirth": "cash rules and the rebirth buttons",
-            "Potions": "what to buy and drink from Merlin's shop",
-            "Calculator": "how far your cash goes in x10 rebirths",
-            "Webhook": "send progress to Discord",
-            "Settings": "timing, cash reader, shop buttons"}
+# ---------------------------------------------------------------- controller (the glass UI's engine)
 MODE_HELP = {
     "rebirth": "Rebirths x10 over and over. With the cash rules on (Rebirth page) it waits until you can afford it.",
     "potions": "Watches Merlin's shop, buys the potions you picked and drinks them. Presses E if the shop closes.",
@@ -2506,82 +2491,39 @@ MODE_HELP = {
 }
 MODE_LABELS = {"rebirth": "Rebirth", "potions": "Potions", "both": "Both"}
 LAYOUT_LABELS = {"single": "One Roblox", "dual": "Two side by side"}
-STATE_COLORS = {"run": GREEN, "wait": AMBER, "stuck": RED, "idle": FAINT}
 LUCK_PER_X10 = 2.5            # +0.25 luck per rebirth (x2061 -> x2063.5 per x10)
-F_UI = "Segoe UI"
 F_UI_B = "Segoe UI Semibold"
+CALC_KEYS = ("n", "reb", "spent", "left", "luck", "need")
 
 
-def _blank_image():
-    im = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-    return ctk.CTkImage(im, im, size=(1, 1))
-
-
-def rounded_thumb(bgr, state="idle", size=46):
-    """Square, rounded-corner thumbnail of a game window with a status dot, like an app tile."""
-    h, w = bgr.shape[:2]
-    s = min(h, w)
-    y0, x0 = (h - s) // 2, (w - s) // 2
-    big = size * 3
-    im = Image.fromarray(cv2.cvtColor(bgr[y0:y0 + s, x0:x0 + s], cv2.COLOR_BGR2RGB)).resize((big, big), Image.LANCZOS)
-    mask = Image.new("L", (big, big), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), radius=big // 4, fill=255)
-    out = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    out.paste(im, mask=mask)
-    d = ImageDraw.Draw(out)
-    r = big // 7
-    cx = cy = big - r - 3
-    d.ellipse((cx - r - 6, cy - r - 6, cx + r + 6, cy + r + 6), fill=RAIL)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=STATE_COLORS.get(state, FAINT))
-    return out.resize((size, size), Image.LANCZOS)
-
-
-class Tooltip:
-    """Small label next to a widget on hover. text may be a callable."""
-
-    def __init__(self, widget, text):
-        self.w, self.text, self.tip = widget, text, None
-        widget.bind("<Enter>", self.show, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-
-    def show(self, _e=None):
-        if self.tip:
-            return
-        text = self.text() if callable(self.text) else self.text
-        x = self.w.winfo_rootx() + self.w.winfo_width() + 10
-        y = self.w.winfo_rooty() + self.w.winfo_height() // 2 - 14
-        self.tip = tk.Toplevel(self.w)
-        self.tip.wm_overrideredirect(True)
-        self.tip.attributes("-topmost", True)
-        self.tip.geometry(f"+{x}+{y}")
-        tk.Label(self.tip, text=text, bg=SURFACE2, fg=TEXT, font=(F_UI_B, 10), padx=10, pady=5).pack()
-
-    def hide(self, _e=None):
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
-
-
-# ---------------------------------------------------------------- app
 class App:
+    """Settings, Roblox window monitor, button captures and the macro worker. It has no window of its
+    own: glass_ui.py shows everything. `root` is a hidden tk root - tk variables, timers and the
+    full-screen capture overlay run on it. glass_ui sets hide_ui / show_ui so the page gets out of
+    the game's way while capturing and running."""
+
     def __init__(self, root):
         self.root = root
-        root.title("Rebirth Macro")
-        root.configure(fg_color=BG)
-        root.geometry("1080x880")
-        root.minsize(960, 720)
+        self.hide_ui = lambda: None
+        self.show_ui = lambda: None
 
         self.q = queue.Queue()
         self.stop_event = threading.Event()
         self.worker = None
         self.closing = False
-        self.rows = {}
-        self.lit = None
-        self.accounts = {}           # name -> {"hwnd","cash","raw","status","state","rebirths","potions","thumb"}
-        self.acct_cards, self.tiles = {}, {}
+        self.lit = None              # the button the macro is on right now (highlighted in the UI)
+        self.running_mode = None
+        self.accounts = {}           # name -> {"hwnd","cash","raw","status","state","rebirths","potions","small"}
         self.income = {}             # name -> [(t, cash)] for a live $/hour estimate
-        self.blank = _blank_image()
+        self.logs = collections.deque(maxlen=500)
+        self.log_n = 0
         self._save_job = None
+        self.calc = {k: "—" for k in CALC_KEYS}
+        self.calc_note = ""
+        self.calc_back = "—"
+        self.glyph_info = ""
+        self.cash_reader_text = "Looking for Roblox windows..."
+        self.debug_info = ""
 
         self.vars = {k: tk.StringVar(value=d) for k, _, d in SETTINGS}
         self.click_method = tk.StringVar(value="SendInput" if IS_WIN else "pyautogui")
@@ -2618,13 +2560,13 @@ class App:
         self._load_settings()
         set_layout(self.layout.get())
 
-        self._build_ui()
-        self._refresh_all_previews()
         self._calc()
+        self._update_glyph_info()
+        self._update_debug_info()
 
         watch = (list(self.potion_vars.values()) + list(self.vars.values()) +
                  [self.potions_in_rebirth, self.drink_after, self.shop_key, self.use_cash, self.target, self.debug_on,
-                  *self.acct_targets.values(),
+                  *self.acct_targets.values(), self.click_method,
                   self.reserve, self.x10_cost, self.upcost, self.calc_luck, self.wh_url, self.wh_ping,
                   self.wh_every, self.wh_buys, self.wh_progress, self.wh_alerts])
         for v in watch:
@@ -2637,7 +2579,6 @@ class App:
         keyboard.add_hotkey(START_KEY, lambda: self.q.put(("cmd", "start")))
         threading.Thread(target=self._monitor, daemon=True).start()
         root.after(100, self._poll)
-        root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ---------- settings file
     def _load_settings(self):
@@ -2716,398 +2657,7 @@ class App:
         except OSError:
             pass
 
-    # ---------- UI building blocks
-    def section(self, parent, text):
-        ctk.CTkLabel(parent, text=text.upper(), font=(F_UI_B, 11), text_color=FAINT, anchor="w")\
-            .pack(fill="x", padx=4, pady=(16, 6))
-
-    def card(self, parent, **pack):
-        c = ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
-        c.pack(fill="x", pady=(0, 6), **pack)
-        return c
-
-    def btn(self, parent, text, cmd, kind="primary", **kw):
-        fg, hv, tc = {"primary": (PURPLE, PURPLE_HI, TEXT), "secondary": (SURFACE2, BORDER_HI, TEXT),
-                      "ghost": ("transparent", SURFACE2, MUTED)}[kind]
-        kw.setdefault("height", 32)
-        kw.setdefault("font", (F_UI_B, 12))
-        kw.setdefault("corner_radius", 10)
-        return ctk.CTkButton(parent, text=text, command=cmd, fg_color=fg, hover_color=hv, text_color=tc, **kw)
-
-    def switch(self, parent, var):
-        return ctk.CTkSwitch(parent, text="", variable=var, onvalue=True, offvalue=False, width=46,
-                             switch_width=40, switch_height=21, progress_color=PURPLE, button_color=TEXT,
-                             button_hover_color=TEXT, fg_color=BORDER_HI)
-
-    def entry(self, parent, var, width=90, **kw):
-        return ctk.CTkEntry(parent, textvariable=var, width=width, height=32, corner_radius=9, fg_color=SURFACE2,
-                            border_color=BORDER, border_width=1, text_color=TEXT, font=(F_UI, 12), **kw)
-
-    def seg(self, parent, values, command):
-        return ctk.CTkSegmentedButton(parent, values=values, command=command, height=34, corner_radius=10,
-                                      font=(F_UI_B, 12), fg_color=SURFACE2, selected_color=PURPLE,
-                                      selected_hover_color=PURPLE_HI, unselected_color=SURFACE2,
-                                      unselected_hover_color=BORDER_HI, text_color=TEXT)
-
-    def label(self, parent, text="", size=12, color=TEXT, bold=False, **kw):
-        return ctk.CTkLabel(parent, text=text, font=(F_UI_B if bold else F_UI, size), text_color=color, **kw)
-
-    def switch_row(self, parent, var, text, sub=None, extra=None):
-        fr = ctk.CTkFrame(parent, fg_color="transparent")
-        fr.pack(fill="x", padx=16, pady=(12, 0))
-        self.switch(fr, var).pack(side="left", anchor="n", pady=2)
-        col = ctk.CTkFrame(fr, fg_color="transparent")
-        col.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        top = ctk.CTkFrame(col, fg_color="transparent")
-        top.pack(fill="x")
-        self.label(top, text, 13).pack(side="left")
-        if extra:
-            extra(top)
-        if sub:
-            self.label(col, sub, 11, MUTED, anchor="w", justify="left", wraplength=640).pack(fill="x")
-
-    def _preview_box(self, row, width):
-        lbl = ctk.CTkLabel(row, text="not captured", width=width, height=36, fg_color=BG, corner_radius=9,
-                           text_color=FAINT, font=(F_UI, 11))
-        lbl.pack(side="right", padx=(8, 4), pady=8)
-        lbl.box_w = width
-        return lbl
-
-    def _capture_row(self, parent, key, title, sub=None, toggle_var=None, slot_key=None):
-        """A rounded row with preview + Capture + Test. slot_key adds a second capture (the potion's
-        'My potions' slot, used for drinking)."""
-        row = ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=14, border_width=1, border_color=BORDER)
-        row.pack(fill="x", pady=3)
-        if toggle_var is not None:
-            self.switch(row, toggle_var).pack(side="left", padx=(14, 0))
-        self.btn(row, "Test", lambda: self.test_find(key, slot_key), "ghost", width=54)\
-            .pack(side="right", padx=(2, 10))
-        if slot_key:
-            self.btn(row, "Slot", lambda: self.start_capture(slot_key), "secondary", width=54)\
-                .pack(side="right", padx=2)
-            sp = self._preview_box(row, 92)
-            self.rows[slot_key] = {"row": row, "preview": sp, "img": None}
-        self.btn(row, "Shop" if slot_key else "Capture", lambda: self.start_capture(key), "secondary",
-                 width=54 if slot_key else 76).pack(side="right", padx=2)
-        pv = self._preview_box(row, 112 if slot_key else 134)
-        txt = ctk.CTkFrame(row, fg_color="transparent")
-        txt.pack(side="left", fill="x", expand=True, padx=14, pady=6)
-        self.label(txt, title, 13, bold=True, anchor="w").pack(fill="x")
-        if sub:
-            self.label(txt, sub, 11, MUTED, anchor="w").pack(fill="x")
-        self.rows[key] = {"row": row, "preview": pv, "img": None}
-
-    # ---------- UI
-    def _build_ui(self):
-        root = self.root
-        # --- icon rail
-        rail = ctk.CTkFrame(root, fg_color=RAIL, corner_radius=0, width=80)
-        rail.pack(side="left", fill="y")
-        rail.pack_propagate(False)
-        ctk.CTkLabel(rail, text="R", width=48, height=48, corner_radius=15, fg_color=PURPLE, text_color=TEXT,
-                     font=("Segoe UI Black", 22)).pack(pady=(18, 20))
-        self.nav = {}
-        for name, icon in PAGES:
-            b = ctk.CTkButton(rail, text=icon, width=52, height=52, corner_radius=16, font=(ICON_FONT, 21),
-                              fg_color="transparent", hover_color=SURFACE2, text_color=MUTED,
-                              command=lambda n=name: self.show_page(n))
-            b.pack(pady=3)
-            Tooltip(b, name)
-            self.nav[name] = b
-        ctk.CTkFrame(rail, height=2, width=40, fg_color=BORDER).pack(pady=14)
-        self.tile_box = ctk.CTkFrame(rail, fg_color="transparent")
-        self.tile_box.pack()
-
-        # --- main column
-        main = ctk.CTkFrame(root, fg_color=BG, corner_radius=0)
-        main.pack(side="left", fill="both", expand=True)
-        head = ctk.CTkFrame(main, fg_color="transparent")
-        head.pack(fill="x", padx=26, pady=(20, 2))
-        self.page_title = self.label(head, "", 24, bold=True)
-        self.page_title.pack(side="left")
-        self.page_sub = self.label(head, "", 12, MUTED)
-        self.page_sub.pack(side="left", padx=14, pady=(8, 0))
-        self.status_pill = ctk.CTkLabel(head, text="●  Idle", width=120, height=32, corner_radius=16,
-                                        fg_color=SURFACE2, text_color=MUTED, font=(F_UI_B, 12))
-        self.status_pill.pack(side="right")
-
-        foot = ctk.CTkFrame(main, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
-        foot.pack(side="bottom", fill="x", padx=26, pady=(6, 20))
-        line = ctk.CTkFrame(foot, fg_color="transparent")
-        line.pack(fill="x", padx=16, pady=(10, 0))
-        self.label(line, "NOW", 10, FAINT, bold=True).pack(side="left")
-        ctk.CTkLabel(line, textvariable=self.stage_var, font=(F_UI_B, 12), text_color=PURPLE_HI)\
-            .pack(side="left", padx=10)
-        self.log = ctk.CTkTextbox(foot, height=118, fg_color=SURFACE, text_color=MUTED, font=("Consolas", 12),
-                                  corner_radius=10, wrap="word", border_width=0)
-        self.log.pack(fill="x", padx=8, pady=(2, 8))
-        self.log.tag_config("ok", foreground=GREEN)
-        self.log.tag_config("warn", foreground=AMBER)
-        self.log.tag_config("head", foreground=PURPLE_HI)
-        self.log.configure(state="disabled")
-
-        holder = ctk.CTkFrame(main, fg_color="transparent")
-        holder.pack(fill="both", expand=True, padx=16, pady=(6, 0))
-        holder.grid_rowconfigure(0, weight=1)
-        holder.grid_columnconfigure(0, weight=1)
-        self.pages = {}
-        for name, _ in PAGES:
-            pg = ctk.CTkScrollableFrame(holder, fg_color="transparent", scrollbar_button_color=SURFACE2,
-                                        scrollbar_button_hover_color=BORDER_HI)
-            self.pages[name] = pg
-        self._page_home(self.pages["Home"])
-        self._page_rebirth(self.pages["Rebirth"])
-        self._page_potions(self.pages["Potions"])
-        self._page_calc(self.pages["Calculator"])
-        self._page_webhook(self.pages["Webhook"])
-        self._page_settings(self.pages["Settings"])
-        self.show_page("Home")
-
-    def show_page(self, name):
-        for n, pg in self.pages.items():
-            if n == name:
-                pg.grid(row=0, column=0, sticky="nsew")
-            else:
-                pg.grid_forget()
-            self.nav[n].configure(fg_color=SURFACE2 if n == name else "transparent",
-                                  text_color=TEXT if n == name else MUTED)
-        self.page_title.configure(text=name)
-        self.page_sub.configure(text=PAGE_SUB[name])
-
-    # ---------- pages
-    def _page_home(self, p):
-        c = self.card(p, padx=10)
-        g = ctk.CTkFrame(c, fg_color="transparent")
-        g.pack(fill="x", padx=20, pady=18)
-        g.grid_columnconfigure(1, weight=1)
-        self.label(g, "Layout", 13, MUTED).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=6)
-        self.layout_seg = self.seg(g, list(LAYOUT_LABELS.values()),
-                                   lambda v: self._set_layout({b: a for a, b in LAYOUT_LABELS.items()}[v]))
-        self.layout_seg.set(LAYOUT_LABELS[self.layout.get()])
-        self.layout_seg.grid(row=0, column=1, sticky="w", pady=6)
-        self.label(g, "Mode", 13, MUTED).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=6)
-        self.mode_seg = self.seg(g, list(MODE_LABELS.values()),
-                                 lambda v: self._set_mode({b: a for a, b in MODE_LABELS.items()}[v]))
-        self.mode_seg.set(MODE_LABELS[self.mode.get()])
-        self.mode_seg.grid(row=1, column=1, sticky="w", pady=6)
-        self.mode_help = self.label(g, MODE_HELP[self.mode.get()], 12, MUTED, anchor="w", justify="left",
-                                    wraplength=600)
-        self.mode_help.grid(row=2, column=1, sticky="w", pady=(2, 12))
-        bar = ctk.CTkFrame(g, fg_color="transparent")
-        bar.grid(row=3, column=1, sticky="w")
-        self.start_btn = self.btn(bar, f"▶   Start    {START_KEY.upper()}", self.start, width=200, height=46,
-                                  font=(F_UI_B, 15), corner_radius=14)
-        self.start_btn.pack(side="left")
-        self.stop_btn = self.btn(bar, f"■   Stop    {STOP_KEY.upper()}", self.stop, "secondary", width=160,
-                                 height=46, font=(F_UI_B, 15), corner_radius=14, state="disabled")
-        self.stop_btn.pack(side="left", padx=10)
-
-        self.section(p, "Accounts")
-        self.acct_box = ctk.CTkFrame(p, fg_color="transparent")
-        self.acct_box.pack(fill="x", padx=6)
-        self.no_acct = self.label(self.acct_box, "No Roblox window found yet - open Roblox and it shows up here.",
-                                  12, FAINT, anchor="w")
-        self.no_acct.pack(fill="x", padx=6)
-
-    def _page_rebirth(self, p):
-        self.section(p, "Cash rules  ·  used by Rebirth and Both")
-        c = self.card(p, padx=10)
-        self.switch_row(c, self.use_cash, "Wait for enough cash before rebirthing",
-                        "Reads the cash at the top left of each Roblox window.")
-        g = ctk.CTkFrame(c, fg_color="transparent")
-        g.pack(fill="x", padx=16, pady=(14, 4))
-        for i, (text, var, hint) in enumerate((("Start rebirthing at", self.target, "e.g. 500B"),
-                                               ("Always keep", self.reserve, "e.g. 0 or 50B"),
-                                               ("x10 rebirth cost", self.x10_cost, "shown under REBIRTH"))):
-            cell = ctk.CTkFrame(g, fg_color="transparent")
-            cell.grid(row=0, column=i, sticky="w", padx=(0, 26))
-            self.label(cell, text, 11, MUTED, anchor="w").pack(anchor="w")
-            self.entry(cell, var, 130).pack(anchor="w", pady=(3, 1))
-            self.label(cell, hint, 10, FAINT, anchor="w").pack(anchor="w")
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16, pady=(10, 2))
-        self.label(r, "Per account", 13).pack(side="left", padx=(0, 14))
-        for n, var in self.acct_targets.items():
-            self.label(r, n, 12, MUTED, bold=True).pack(side="left", padx=(0, 6))
-            self.entry(r, var, 110, placeholder_text="same").pack(side="left", padx=(0, 18))
-        self.label(c, "Leave blank to use 'Start rebirthing at' above. W1 = left window, W2 = right.", 10, FAINT,
-                   anchor="w").pack(fill="x", padx=16)
-        self.label(c, "Once the cash reaches the target it rebirths x10 again and again (buying all upgrades "
-                      "each time) until it can't afford the next one.", 11, MUTED, anchor="w", justify="left",
-                   wraplength=680).pack(fill="x", padx=16, pady=(6, 14))
-
-        self.section(p, "Buttons  ·  capture & test")
-        for key, label, required in STAGES:
-            self._capture_row(p, key, label, None if required else "optional")
-
-    def _page_potions(self, p):
-        self.section(p, "Options")
-        c = self.card(p, padx=10)
-        self.switch_row(c, self.drink_after, "Drink every selected potion I own",
-                        "Keeps pressing Drink until none are left - including ones bought before Start.")
-        self.switch_row(c, self.shop_key, "Press E to open the shop when it's closed",
-                        "Stand next to Merlin's shop. Also used to reopen it after rebirthing in Both mode.")
-
-        def every(parent):
-            self.entry(parent, self.vars["potion_every"], 60).pack(side="left", padx=8)
-            self.label(parent, "s", 13, MUTED).pack(side="left")
-        self.switch_row(c, self.potions_in_rebirth, "In Rebirth mode, also visit the shop every",
-                        "Needs the 'Open shop' and 'Close' buttons captured (Settings).", every)
-        ctk.CTkFrame(c, height=14, fg_color="transparent").pack()
-
-        self.section(p, "Potions  ·  toggle to buy      Shop = card in the shop      Slot = card under My potions")
-        for key, name, desc in POTIONS:
-            self._capture_row(p, "potion_" + key, name, desc, toggle_var=self.potion_vars[key],
-                              slot_key="drink_" + key)
-        self.label(p, "Only the green cash button is ever clicked - never Robux.", 11, FAINT, anchor="w")\
-            .pack(fill="x", padx=6, pady=(8, 0))
-
-    def _page_calc(self, p):
-        self.section(p, "Your numbers")
-        c = self.card(p, padx=10)
-        g = ctk.CTkFrame(c, fg_color="transparent")
-        g.pack(fill="x", padx=16, pady=14)
-        fields = (("Cash", self.calc_cash, "e.g. 744B"), ("Always keep", self.reserve, "same as Rebirth page"),
-                  ("x10 rebirth cost", self.x10_cost, "same as Rebirth page"),
-                  ("Upgrades per rebirth", self.upcost, "learned while running"),
-                  ("Rebirth luck now", self.calc_luck, "the x… next to Rebirth"),
-                  ("Earning per hour", self.calc_earn, "blank = live estimate"))
-        for i, (text, var, hint) in enumerate(fields):
-            cell = ctk.CTkFrame(g, fg_color="transparent")
-            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 26), pady=(0, 10))
-            self.label(cell, text, 11, MUTED, anchor="w").pack(anchor="w")
-            self.entry(cell, var, 150).pack(anchor="w", pady=(3, 1))
-            self.label(cell, hint, 10, FAINT, anchor="w").pack(anchor="w")
-        self.calc_use = ctk.CTkFrame(c, fg_color="transparent")
-        self.calc_use.pack(fill="x", padx=16, pady=(0, 14))
-
-        self.section(p, "Result  ·  x10 at a time")
-        tiles = ctk.CTkFrame(p, fg_color="transparent")
-        tiles.pack(fill="x", padx=6)
-        self.calc_tiles = {}
-        for i, (key, text) in enumerate((("n", "x10 rebirths"), ("reb", "Rebirths"), ("spent", "Total spent"),
-                                         ("left", "Left over"), ("luck", "Luck after"), ("need", "Next x10 needs"))):
-            t = ctk.CTkFrame(tiles, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
-            t.grid(row=i // 3, column=i % 3, sticky="nsew", padx=4, pady=4)
-            tiles.grid_columnconfigure(i % 3, weight=1)
-            self.label(t, text.upper(), 10, FAINT, bold=True, anchor="w").pack(fill="x", padx=16, pady=(12, 0))
-            v = self.label(t, "—", 26, PURPLE_HI if key in ("n", "reb") else TEXT, bold=True, anchor="w")
-            v.pack(fill="x", padx=16, pady=(0, 12))
-            self.calc_tiles[key] = v
-        self.calc_note = self.label(p, "", 12, MUTED, anchor="w", justify="left")
-        self.calc_note.pack(fill="x", padx=10, pady=(6, 0))
-
-        self.section(p, "Work backwards")
-        c = self.card(p, padx=10)
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16, pady=14)
-        self.label(r, "Cash needed for", 13).pack(side="left")
-        self.entry(r, self.calc_n, 70).pack(side="left", padx=8)
-        self.label(r, "x10 rebirths:", 13).pack(side="left")
-        self.calc_back = self.label(r, "—", 16, GREEN, bold=True)
-        self.calc_back.pack(side="left", padx=10)
-
-    def _page_webhook(self, p):
-        self.section(p, "Discord webhook")
-        c = self.card(p, padx=10)
-        self.label(c, "Webhook URL", 11, MUTED, anchor="w").pack(fill="x", padx=16, pady=(14, 2))
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16)
-        url = self.entry(r, self.wh_url, 480, show="•")
-        url.pack(side="left", fill="x", expand=True)
-        url.bind("<FocusIn>", lambda e: url.configure(show=""))
-        url.bind("<FocusOut>", lambda e: url.configure(show="•"))
-        self.btn(r, "Send test", self.test_webhook, width=110).pack(side="left", padx=(10, 0))
-        self.label(c, "Discord: channel settings → Integrations → Webhooks → New Webhook → Copy URL", 11, FAINT,
-                   anchor="w").pack(fill="x", padx=16, pady=(6, 14))
-
-        self.section(p, "What to send")
-        c = self.card(p, padx=10)
-
-        def every(parent):
-            self.entry(parent, self.wh_every, 54).pack(side="left", padx=8)
-            self.label(parent, "min", 13, MUTED).pack(side="left")
-        self.switch_row(c, self.wh_buys, "Potions bought & drunk",
-                        "One message per shopping trip, with the potion's picture. Divine Elixir gets a gold alert.")
-        self.switch_row(c, self.wh_progress, "Rebirths & progress report every",
-                        "Each x10 batch, plus rebirths, per hour, cash and earnings per window.", every)
-        self.switch_row(c, self.wh_alerts, "Failures & alerts",
-                        "Stuck cycles (with a screenshot), a window giving up, crashes.")
-        ctk.CTkFrame(c, height=14, fg_color="transparent").pack()
-
-        self.section(p, "Ping me (optional)")
-        c = self.card(p, padx=10)
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16, pady=(14, 4))
-        self.label(r, "Discord user ID", 13).pack(side="left")
-        self.entry(r, self.wh_ping, 220).pack(side="left", padx=12)
-        self.label(c, "Pings you for a Divine Elixir, a window stopping, or a crash. (Discord: Settings → Advanced → "
-                      "Developer Mode, then right-click yourself → Copy User ID)", 11, MUTED, anchor="w",
-                   justify="left", wraplength=680).pack(fill="x", padx=16, pady=(0, 14))
-        self.label(p, "A start message and an end-of-session summary are always sent while a URL is set.", 11,
-                   FAINT, anchor="w").pack(fill="x", padx=6, pady=(8, 0))
-
-    def _page_settings(self, p):
-        self.section(p, "Debug recording")
-        c = self.card(p, padx=10)
-        self.switch_row(c, self.debug_on, "Record every run",
-                        "Saves a timestamped log plus a screenshot before every click (with a crosshair on the spot), "
-                        f"on every failure and every {DEBUG_SNAP_EVERY:g}s, into debug/sessions. Keeps the last "
-                        f"{DEBUG_KEEP_SESSIONS} runs. If something goes wrong, just say 'check the debug'.")
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16, pady=(10, 14))
-        self.btn(r, "Open debug folder", self.open_debug, "secondary", width=160).pack(side="left")
-        self.debug_info = self.label(r, "", 11, FAINT)
-        self.debug_info.pack(side="left", padx=12)
-        self._update_debug_info()
-
-        self.section(p, "Cash reader")
-        c = self.card(p, padx=10)
-        self.cash_read_lbl = self.label(c, "Looking for Roblox windows...", 13, anchor="w", justify="left")
-        self.cash_read_lbl.pack(fill="x", padx=16, pady=(14, 2))
-        self.glyph_lbl = self.label(c, "", 11, MUTED, anchor="w", justify="left", wraplength=680)
-        self.glyph_lbl.pack(fill="x", padx=16)
-        r = ctk.CTkFrame(c, fg_color="transparent")
-        r.pack(fill="x", padx=16, pady=(10, 4))
-        self.label(r, "Teach it: W1's cash shows exactly", 13).pack(side="left")
-        self.entry(r, self.teach_text, 140, placeholder_text="$1.05T").pack(side="left", padx=10)
-        self.btn(r, "Teach", self.teach_cash, width=90).pack(side="left")
-        self.label(c, "Do this when a new letter appears (K, M, T, Qa...) or a digit shows as '?'. Type it exactly "
-                      "as the game shows it.", 11, FAINT, anchor="w", justify="left", wraplength=680)\
-            .pack(fill="x", padx=16, pady=(2, 14))
-        self._update_glyph_info()
-
-        self.section(p, "Detection & timing")
-        c = self.card(p, padx=10)
-        g = ctk.CTkFrame(c, fg_color="transparent")
-        g.pack(fill="x", padx=16, pady=12)
-        items = [s for s in SETTINGS if s[0] not in ("potion_every",)]
-        for i, (key, label, _) in enumerate(items):
-            cell = ctk.CTkFrame(g, fg_color="transparent")
-            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 26), pady=6)
-            self.label(cell, label, 11, MUTED, anchor="w").pack(anchor="w")
-            self.entry(cell, self.vars[key], 150).pack(anchor="w", pady=(3, 0))
-
-        self.section(p, "Click method")
-        self.method_seg = self.seg(p, ["SendInput", "pyautogui"], lambda v: self.click_method.set(v) or self._save_soon())
-        self.method_seg.set(self.click_method.get())
-        self.method_seg.pack(anchor="w", padx=6)
-
-        self.section(p, "Potion shop buttons (optional)")
-        for key, name, desc in SHOP_BUTTONS:
-            self._capture_row(p, key, name, desc)
-
-        self.section(p, "Tips")
-        tips = ("•  Clicks getting missed?  Raise 'Hover before click' to 0.06 - 0.1.\n"
-                "•  Clicking too early after a rebirth?  Set 'Delay after rebirth' to 0.2 - 0.3.\n"
-                "•  Button not found?  Lower 'Color match' a little, or re-capture it.\n"
-                f"•  Hotkeys:  {START_KEY.upper()} start the selected mode    {STOP_KEY.upper()} stop.\n"
-                "•  Hover the icons on the left to see their names. Click an account tile to bring that Roblox "
-                "to the front.\n"
-                "•  Everything is saved automatically.")
-        self.label(p, tips, 12, MUTED, anchor="w", justify="left").pack(fill="x", padx=6)
-
-    # ---------- layout / mode
+    # ---------- layout / mode / debug folder
     def open_debug(self):
         os.makedirs(DEBUG_ROOT, exist_ok=True)
         target = self.debug_rec.dir if self.debug_rec else DEBUG_ROOT
@@ -3120,39 +2670,34 @@ class App:
         try:
             runs = [d for d in os.listdir(DEBUG_ROOT) if os.path.isdir(os.path.join(DEBUG_ROOT, d))]
             size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(DEBUG_ROOT) for f in fs)
-            self.debug_info.configure(text=f"{len(runs)} recorded run{'s' if len(runs) != 1 else ''}  ·  "
-                                           f"{size / 1e6:.0f} MB")
+            self.debug_info = f"{len(runs)} recorded run{'s' if len(runs) != 1 else ''}  ·  {size / 1e6:.0f} MB"
         except OSError:
-            self.debug_info.configure(text="no runs recorded yet")
+            self.debug_info = "no runs recorded yet"
 
     def _set_layout(self, lay):
-        if lay == self.layout.get():
+        if lay == self.layout.get() or lay not in LAYOUT_DIRS:
             return
         if self._busy():
             self.log_msg("Stop the macro before switching layout.")
-            self.layout_seg.set(LAYOUT_LABELS[self.layout.get()])
             return
         self.layout.set(lay)
         set_layout(lay)
-        self._refresh_all_previews()
         self._save_settings()
         where = os.path.relpath(LAYOUT_DIRS[lay], BASE_DIR)
         self.log_msg(f"Layout: {LAYOUT_NAMES[lay]} - using the pictures in the {where} folder. "
                      "Captures now save there too.")
 
     def _set_mode(self, mode):
+        if mode not in MODE_LABELS:
+            return
         if self._busy():
             self.log_msg("Stop the macro before switching mode.")
-            self.mode_seg.set(MODE_LABELS[self.mode.get()])
             return
         self.mode.set(mode)
-        self.mode_help.configure(text=MODE_HELP[mode])
         self._save_settings()
 
     # ---------- calculator
     def _calc(self, *_):
-        if not hasattr(self, "calc_tiles"):
-            return
         cash = parse_amount(self.calc_cash.get())
         res = parse_amount(self.reserve.get()) or 0.0
         cost = parse_amount(self.x10_cost.get())
@@ -3167,34 +2712,30 @@ class App:
             rates = [r for r in (self._income_rate(n) for n in self.accounts) if r]
             if rates:
                 earn, live = sum(rates) / len(rates), True
-        t = self.calc_tiles
         if cash is None or not cost:
-            for v in t.values():
-                v.configure(text="—")
-            self.calc_note.configure(text="Enter your cash and the x10 cost (e.g. 744B and 57.8B).")
-            self.calc_back.configure(text="—")
+            self.calc = {k: "—" for k in CALC_KEYS}
+            self.calc_note = "Enter your cash and the x10 cost (e.g. 744B and 57.8B)."
+            self.calc_back = "—"
             return
         step = cost + up
         n = int((cash - res - cost) // step) + 1 if cash - res >= cost else 0
         left = cash - n * step
         need = max(res + cost - left, 0.0)
-        t["n"].configure(text=f"{n:,}")
-        t["reb"].configure(text=f"{n * 10:,}")
-        t["spent"].configure(text=fmt_cash(n * step))
-        t["left"].configure(text=fmt_cash(max(left, 0)))
-        t["luck"].configure(text=f"x{luck + n * LUCK_PER_X10:,.1f}".replace(".0", "") if luck else "—")
-        t["need"].configure(text=f"+{fmt_cash(need)}")
+        self.calc = {"n": f"{n:,}", "reb": f"{n * 10:,}", "spent": fmt_cash(n * step),
+                     "left": fmt_cash(max(left, 0)),
+                     "luck": f"x{luck + n * LUCK_PER_X10:,.1f}".replace(".0", "") if luck else "—",
+                     "need": f"+{fmt_cash(need)}"}
         note = (f"Each x10 = {fmt_cash(cost)} rebirth + about {fmt_cash(up)} of upgrades.  "
                 f"Luck goes up {LUCK_PER_X10:g} per x10.")
         if earn:
             note += (f"\nAt {fmt_cash(earn)}/hour{' (live estimate)' if live else ''} the next x10 is about "
                      f"{_dur(need / earn * 3600)} away.")
-        self.calc_note.configure(text=note)
+        self.calc_note = note
         try:
             want = max(int(float(self.calc_n.get())), 1)
-            self.calc_back.configure(text=fmt_cash(res + cost + (want - 1) * step))
+            self.calc_back = fmt_cash(res + cost + (want - 1) * step)
         except ValueError:
-            self.calc_back.configure(text="—")
+            self.calc_back = "—"
 
     def _income_rate(self, name):
         """$/hour from rises in the cash over the last 10 minutes (rebirth drops are ignored)."""
@@ -3211,7 +2752,7 @@ class App:
         while pts and now - pts[0][0] > 600:
             pts.pop(0)
 
-    # ---------- accounts (live tiles + cards)
+    # ---------- accounts
     def _monitor(self):
         """Every ~1.5s: find Roblox windows, read their cash, make thumbnails."""
         grab, _ = make_grabber()
@@ -3250,8 +2791,8 @@ class App:
                 self._note_cash(name, cash)
             if not running:
                 a["state"] = "idle"
-        self._render_accounts()
         self._update_cash_reader()
+        self._update_glyph_info()
 
     def _on_acct(self, name, info):
         a = self.accounts.setdefault(name, {"status": "", "state": "run", "rebirths": 0, "potions": 0})
@@ -3261,88 +2802,6 @@ class App:
             self._note_cash(name, info["cash"])
         if "status" in info and "state" not in info:
             a["state"] = "wait" if info["status"].startswith("Waiting") else "run"
-        self._render_accounts()
-
-    def _render_accounts(self):
-        names = sorted(self.accounts)
-        # rail tiles
-        for name in list(self.tiles):
-            if name not in self.accounts:
-                self.tiles.pop(name).destroy()
-        for name in names:
-            a = self.accounts[name]
-            if name not in self.tiles:
-                b = ctk.CTkButton(self.tile_box, text="", image=self.blank, width=54, height=54, corner_radius=16,
-                                  fg_color="transparent", hover_color=SURFACE2,
-                                  command=lambda n=name: self._focus_account(n))
-                b.pack(pady=4)
-                Tooltip(b, lambda n=name: self._tile_text(n))
-                self.tiles[name] = b
-            if a.get("small") is not None:
-                im = rounded_thumb(a["small"], a.get("state", "idle"))
-                a["thumb"] = ctk.CTkImage(im, im, size=(46, 46))
-                self.tiles[name].configure(image=a["thumb"])
-        # home cards
-        self.no_acct.pack_forget() if names else self.no_acct.pack(fill="x", padx=6)
-        for name in list(self.acct_cards):
-            if name not in self.accounts:
-                self.acct_cards.pop(name)["frame"].destroy()
-        for i, name in enumerate(names):
-            a = self.accounts[name]
-            if name not in self.acct_cards:
-                f = ctk.CTkFrame(self.acct_box, fg_color=SURFACE, corner_radius=16, border_width=1,
-                                 border_color=BORDER)
-                top = ctk.CTkFrame(f, fg_color="transparent")
-                top.pack(fill="x", padx=16, pady=(12, 0))
-                dot = self.label(top, "●", 13, FAINT)
-                dot.pack(side="left")
-                self.label(top, name, 13, bold=True).pack(side="left", padx=6)
-                rbl = self.label(top, "", 12, AMBER, bold=True)
-                rbl.pack(side="right")
-                cash = self.label(f, "$—", 30, GREEN, bold=True, anchor="w")
-                cash.pack(fill="x", padx=16)
-                status = self.label(f, "", 12, MUTED, anchor="w")
-                status.pack(fill="x", padx=16)
-                stats = self.label(f, "", 11, FAINT, anchor="w")
-                stats.pack(fill="x", padx=16, pady=(0, 12))
-                self.acct_cards[name] = {"frame": f, "dot": dot, "cash": cash, "status": status, "stats": stats,
-                                         "rb": rbl}
-            cw = self.acct_cards[name]
-            cw["frame"].grid(row=0, column=i, sticky="nsew", padx=4)
-            self.acct_box.grid_columnconfigure(i, weight=1, uniform="acct")
-            cw["dot"].configure(text_color=STATE_COLORS.get(a.get("state", "idle"), FAINT))
-            age = time.time() - a.get("cash_t", 0)
-            stale = a.get("cash") is not None and age > 6
-            cw["cash"].configure(text=fmt_cash(a["cash"]) if a.get("cash") is not None else "$ ?",
-                                 text_color=FAINT if stale else GREEN)
-            status = a.get("status") or "Idle"
-            if stale:
-                status += f"   ·   can't read the cash (last read {_dur(age)} ago)"
-            elif a.get("cash") is None:
-                status += "   ·   can't read the cash yet"
-            cw["status"].configure(text=status, text_color=AMBER if stale or a.get("cash") is None else MUTED)
-            cw["rb"].configure(text=f"★ Rebirth {a['rb']:,}" if a.get("rb") else "")
-            rate = self._income_rate(name)
-            gain = a.get("rb_gain") or a.get("rebirths", 0)
-            bits = [f"+{gain:,} rebirths", f"{a.get('potions', 0)} potions"]
-            if rate:
-                bits.append(f"+{fmt_cash(rate)}/h")
-            cw["stats"].configure(text="  ·  ".join(bits))
-        # calculator quick-fill buttons
-        have = [w.cget("text") for w in self.calc_use.winfo_children()]
-        want = [f"Use {n}'s cash" for n in names]
-        if have != want:
-            for w in self.calc_use.winfo_children():
-                w.destroy()
-            for n in names:
-                self.btn(self.calc_use, f"Use {n}'s cash", lambda n=n: self._use_cash(n), "secondary",
-                         width=130).pack(side="left", padx=(0, 6))
-
-    def _tile_text(self, name):
-        a = self.accounts.get(name, {})
-        cash = fmt_cash(a["cash"]) if a.get("cash") is not None else "$ ?"
-        rb = f"  ·  ★ Rebirth {a['rb']:,}" if a.get("rb") else ""
-        return f"{name}  ·  {cash}{rb}  ·  {a.get('status') or 'Idle'}"
 
     def _focus_account(self, name):
         a = self.accounts.get(name)
@@ -3361,21 +2820,21 @@ class App:
         digits = [d for d in "0123456789" if d not in allg]
         txt = "Knows:  " + " ".join(k for k in known if k != "$") + "   ($ and . too)"
         n_auto = sum(len(v) for v in CASH.auto.values())
-        txt += f"\nLearns new sizes and suffixes by itself ({n_auto} learned so far, in images/glyphs_auto)."
+        txt += f"\nLearns new window sizes and suffixes by itself ({n_auto} learned so far, in images/glyphs_auto)."
         if digits:
             txt += f"\nMissing digits: {' '.join(digits)} - teach them when they show up."
-        self.glyph_lbl.configure(text=txt)
+        self.glyph_info = txt
 
     def _update_cash_reader(self):
         if not self.accounts:
-            self.cash_read_lbl.configure(text="No Roblox window found.")
+            self.cash_reader_text = "No Roblox window found."
             return
         parts = []
         for n in sorted(self.accounts):
             a = self.accounts[n]
             v = a.get("cash_now")
             parts.append(f"{n}:  {fmt_cash(v)}" if v is not None else f"{n}:  can't read  (sees '{a.get('raw', '')}')")
-        self.cash_read_lbl.configure(text="Reading now  →  " + "      ".join(parts))
+        self.cash_reader_text = "Reading now  →  " + "      ".join(parts)
 
     def teach_cash(self):
         label = self.teach_text.get().strip()
@@ -3397,48 +2856,14 @@ class App:
             self._update_glyph_info()
             self.teach_text.set("")
 
-    # ---------- log / previews / highlight
+    # ---------- log
     def log_msg(self, msg):
-        tag = None
-        if "[!]" in msg or msg.startswith(("Error", "Stopping", "Failsafe")):
-            tag = "warn"
-        elif "OK" in msg or "bought" in msg or "confirmed" in msg or "took" in msg or "is ON" in msg \
-                or "rebirthed" in msg:
-            tag = "ok"
-        elif msg.startswith(("Cycle", "Starting", "Watching", "Cash")):
-            tag = "head"
         if self.debug_rec:
             self.debug_rec.log(msg)
-        self.log.configure(state="normal")
-        self.log.insert("end", msg + "\n", tag)
-        if int(self.log.index("end-1c").split(".")[0]) > 600:
-            self.log.delete("1.0", "100.0")
-        self.log.see("end")
-        self.log.configure(state="disabled")
-
-    def _refresh_preview(self, key):
-        row = self.rows[key]
-        lbl = row["preview"]
-        p = img_path(key)
-        if os.path.exists(p):
-            im = Image.open(p).convert("RGB")
-            im.thumbnail((lbl.box_w - 8, 30))
-            row["img"] = ctk.CTkImage(im, im, size=im.size)
-            lbl.configure(image=row["img"], text="")
-        else:
-            row["img"] = None
-            lbl.configure(image=self.blank, text="not captured")
-
-    def _refresh_all_previews(self):
-        for key in self.rows:
-            self._refresh_preview(key)
+        self.logs.append((self.log_n, msg))
+        self.log_n += 1
 
     def highlight(self, key):
-        if key == self.lit:
-            return
-        for k, on in ((self.lit, False), (key, True)):
-            if k in self.rows:
-                self.rows[k]["row"].configure(border_color=PURPLE if on else BORDER)
         self.lit = key
 
     # ---------- queue from worker/hotkey threads
@@ -3460,17 +2885,15 @@ class App:
                     new = val if cur is None else cur * 0.7 + val * 0.3
                     self.upcost.set(fmt_cash(new).lstrip("$"))
                 elif kind == "done":
-                    self._set_running(None)
+                    self.running_mode = None
                     if self.debug_rec:
                         self.debug_rec.close()
                         self._update_debug_info()
-                    if self.root.state() == "iconic":
-                        self.root.deiconify()
+                    self.show_ui()
                     self.stage_var.set("Stopped")
                     self.highlight(None)
                     for a in self.accounts.values():
                         a["state"], a["status"] = "idle", "Idle"
-                    self._render_accounts()
                 elif kind == "cmd":
                     if callable(val):                       # from the glass UI
                         val()
@@ -3482,16 +2905,6 @@ class App:
             pass
         if not self.closing:
             self.root.after(100, self._poll)
-
-    def _set_running(self, mode):
-        running = mode is not None
-        self.start_btn.configure(state="disabled" if running else "normal",
-                                 fg_color=PURPLE_DIM if running else PURPLE)
-        self.stop_btn.configure(state="normal" if running else "disabled")
-        if running:
-            self.status_pill.configure(text=f"●  {mode}", width=180, fg_color=GREEN_DIM, text_color=GREEN)
-        else:
-            self.status_pill.configure(text="●  Idle", width=120, fg_color=SURFACE2, text_color=MUTED)
 
     # ---------- capturing
     def _busy(self):
@@ -3505,6 +2918,7 @@ class App:
             delay = int(float(self.vars["capture_delay"].get()))
         except ValueError:
             delay = 3
+        self.log_msg(f"Capturing {key} in {delay}s - get the button on screen in the game.")
         self._countdown(key, delay)
 
     def _countdown(self, key, n):
@@ -3513,8 +2927,8 @@ class App:
             self.root.after(1000, lambda: self._countdown(key, n - 1))
         else:
             self.stage_var.set("Idle")
-            self.root.withdraw()
-            self.root.after(350, lambda: self._grab(key))
+            self.hide_ui()
+            self.root.after(450, lambda: self._grab(key))
 
     def _grab(self, key):
         shot = pyautogui.screenshot()
@@ -3536,10 +2950,9 @@ class App:
 
         def finish(cropped=None, where=None):
             top.destroy()
-            self.root.deiconify()
+            self.show_ui()
             if cropped is not None:
                 cropped.save(img_path(key))
-                self._refresh_preview(key)
                 self.log_msg(f"Saved {key}.png ({cropped.size[0]}x{cropped.size[1]})")
                 self._note_capture_window(where)
             else:
@@ -3729,12 +3142,12 @@ class App:
             self._missing_potion_images(selected)
         self._save_settings()
         self.stop_event.clear()
-        self._set_running(MODE_NAMES[mode])
+        self.running_mode = MODE_NAMES[mode]
         self.log_msg(f"Starting {MODE_NAMES[mode].lower()} in 3s - switch to the game. {STOP_KEY.upper()} stops.")
         self.worker = threading.Thread(target=self._work, args=(mode, cfg), daemon=True)
         self.worker.start()
-        # the macro reads the screen, so get this window off the game (it comes back when stopped)
-        self.root.after(300, self.root.iconify)
+        # the macro reads the screen, so get the UI off the game (it comes back when stopped)
+        self.root.after(300, self.hide_ui)
 
     def _work(self, mode, cfg):
         log = lambda m: self.q.put(("log", m))
@@ -3867,20 +3280,9 @@ class App:
         self.root.destroy()
 
 
-def run_classic():
-    root = ctk.CTk()
-    App(root)
-    root.mainloop()
-
-
 if __name__ == "__main__":
-    if "--classic" in sys.argv:
-        run_classic()
-    else:
-        try:
-            import glass_ui
-        except ImportError as e:                    # pywebview missing - fall back to the classic window
-            print(f"Glass UI unavailable ({e}) - opening the classic window. pip install pywebview")
-            run_classic()
-        else:
-            glass_ui.main()
+    try:
+        import glass_ui
+    except ImportError as e:
+        sys.exit(f"Missing a package ({e}). Double-click 'Start Macro.bat' - it installs everything.")
+    glass_ui.main()

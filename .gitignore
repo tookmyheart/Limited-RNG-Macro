@@ -13,3 +13,8 @@ images/glyphs_mislabeled/
 
 # characters the cash reader taught itself (specific to your window size)
 images/glyphs_auto/
+
+# the macro's own Python (made by Start Macro.bat)
+.venv/
+error.log
+.claude/

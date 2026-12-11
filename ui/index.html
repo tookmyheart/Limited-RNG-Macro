@@ -165,9 +165,21 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
 .stat .v{font-size:24px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 26px}
 .grid2 .row>label:first-child{width:160px}
-.imgs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
-.imgs div{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
-.imgs .miss{color:#fff;border-color:rgba(255,255,255,.35)}
+/* ---------- button pictures (capture / test rows) */
+.caps{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.cap{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid var(--line);transition:border-color .3s,box-shadow .3s}
+.cap.lit{border-color:rgba(255,255,255,.65);box-shadow:0 0 22px rgba(255,255,255,.14)}
+.cap .t{flex:1;min-width:0}.cap .t b{font-weight:600}.cap .t .sub{display:block}
+.cap.need .t .sub{color:#fff;font-weight:600}
+.pv{width:150px;height:42px;flex:none;border-radius:10px;background:rgba(0,0,0,.45);border:1px solid var(--line);display:grid;place-items:center;overflow:hidden;color:var(--faint);font-size:11px}
+.pv.slot{width:100px}
+.pv img{max-width:100%;max-height:100%;object-fit:contain}
+.cap .btn.sm{min-width:64px}
+.btn.ghost{background:transparent}
+.potsw{cursor:pointer;padding:4px}
+.info{white-space:pre-line;color:var(--muted);font-size:12.5px;margin-top:6px}
+.reading{font-weight:600;font-size:14px;margin-top:6px;user-select:text}
+.tips{color:var(--muted);font-size:12.5px;line-height:1.9}
 .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;padding:10px 18px;border-radius:12px;z-index:9;transition:.35s var(--ease)}
 .toast.on{opacity:1;transform:translate(-50%,0)}
 </style>
@@ -229,24 +241,27 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
             <div class="row"><label>W1 rebirths at</label><input type="text" data-var="acct.W1" placeholder="shared"></div>
             <div class="row"><label>W2 rebirths at</label><input type="text" data-var="acct.W2" placeholder="shared"></div>
           </div>
-          <div class="opt" data-sw="potions_in_rebirth"><div class="t"><b>Check potions in Rebirth mode</b><span class="sub">Every “Potion check every” seconds</span></div><div class="sw"></div></div>
+          <div class="opt" data-sw="potions_in_rebirth"><div class="t"><b>Check potions in Rebirth mode</b><span class="sub">Every “Potion check every” seconds (Settings) - needs the shop buttons on the Potions page</span></div><div class="sw"></div></div>
         </div>
         <div class="card glass">
-          <h3>Button pictures</h3><p class="sub">Captured in the classic window. Required ones must exist to rebirth.</p>
-          <div class="imgs" id="imgs"></div>
-          <div class="row"><button class="btn sm" onclick="api('classic')">Open classic window to capture</button></div>
+          <h3>Button pictures</h3><p class="sub">Capture: get the button on screen in the game - after the countdown the screen freezes, drag a box over the button (Esc cancels). Test: looks for it on screen 3 s later and says in the log below. Pictures are saved for your layout (Home page).</p>
+          <div class="caps" id="capStages"></div>
         </div>
       </section>
 
       <!-- POTIONS -->
       <section class="page" data-page="potions">
         <div class="card glass">
-          <h3>Buy these</h3><p class="sub">Stand next to Merlin's shop. Pictures are captured in the classic window.</p>
-          <div id="pots"></div>
+          <h3>Buy these</h3><p class="sub">Switch on what to buy. Shop = the potion's card in Merlin's shop. Slot = its card under My potions (used to drink it). Only the green cash button is ever clicked - never Robux.</p>
+          <div class="caps" id="pots"></div>
         </div>
         <div class="card glass">
           <div class="opt" data-sw="drink_after"><div class="t"><b>Drink after buying</b><span class="sub">Uses each potion right away</span></div><div class="sw"></div></div>
           <div class="opt" data-sw="shop_key"><div class="t"><b>Reopen the shop with E</b><span class="sub">If the shop closes (e.g. after rebirthing)</span></div><div class="sw"></div></div>
+        </div>
+        <div class="card glass">
+          <h3>Shop buttons (optional)</h3><p class="sub">Needed to buy potions during the Rebirth loop (“Check potions in Rebirth mode”).</p>
+          <div class="caps" id="capShop"></div>
         </div>
       </section>
 
@@ -294,7 +309,18 @@ input[data-var=wh_url]:not(:focus){-webkit-text-security:disc;letter-spacing:.08
           <div class="row"><label>Click method</label><div class="seg" data-var="click_method" data-opts="SendInput:SendInput,pyautogui:pyautogui"></div></div>
           <div class="opt" data-sw="debug_on"><div class="t"><b>Debug recording</b><span class="sub">Saves screenshots of every step to debug/sessions</span></div><div class="sw"></div></div>
           <div class="opt" id="motion"><div class="t"><b>Reduce motion</b><span class="sub">Stops the background animation</span></div><div class="sw"></div></div>
-          <div class="row"><button class="btn sm" onclick="api('open_debug')">Open debug folder</button><button class="btn sm" onclick="api('classic')">Classic window (captures, teach cash reader)</button></div>
+          <div class="row"><button class="btn sm" onclick="api('open_debug')">Open debug folder</button><span class="sub" id="debugInfo"></span></div>
+        </div>
+        <div class="card glass">
+          <h3>Cash reader</h3><p class="sub">Reads the cash at the top left of each Roblox window. It works at any window size and teaches itself new characters.</p>
+          <div class="reading" id="cashReading">Looking for Roblox windows...</div>
+          <div class="info" id="glyphInfo"></div>
+          <div class="row" style="margin-top:14px"><label>W1's cash shows</label><input type="text" id="teachIn" placeholder="$20.3T" style="width:140px"><button class="btn sm" id="teachBtn">Teach</button></div>
+          <p class="sub">Only needed if a window keeps showing “can't read”: type the cash exactly as the game shows it in the left (W1) window.</p>
+        </div>
+        <div class="card glass">
+          <h3>Tips</h3>
+          <div class="tips" id="tips"></div>
         </div>
       </section>
     </div>
@@ -388,6 +414,30 @@ function addLogs(lines){const box=$("#lines"),stick=box.scrollTop+box.clientHeig
     else if(/^(Cycle|Starting|Watching|Cash)/.test(m))d.className="head";box.appendChild(d)});
   while(box.children.length>400)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
 
+/* ---------- button pictures */
+function capRow(key,label,sub,need){
+  return `<div class="cap${need?" needreq":""}" data-cap="${key}"><div class="t"><b>${label}</b><span class="sub">${sub}</span></div>
+    <div class="pv" data-pv="${key}">not captured</div>
+    <button class="btn sm" onclick="api('capture','${key}')">Capture</button>
+    <button class="btn sm ghost" onclick="api('test','${key}')">Test</button></div>`}
+function potRow([k,name,d]){
+  return `<div class="cap" data-cap="potion_${k}" data-cap2="drink_${k}"><div class="potsw" data-pot="${k}"><div class="sw"></div></div>
+    <div class="t"><b>${name}</b><span class="sub">${d}</span></div>
+    <div class="pv" data-pv="potion_${k}">shop card</div><div class="pv slot" data-pv="drink_${k}">slot</div>
+    <button class="btn sm" onclick="api('capture','potion_${k}')">Shop</button>
+    <button class="btn sm" onclick="api('capture','drink_${k}')">Slot</button>
+    <button class="btn sm ghost" onclick="api('test','potion_${k}','drink_${k}')">Test</button></div>`}
+const PICS={};
+async function updatePics(pics){
+  for(const[k,ver]of Object.entries(pics||{})){
+    if(PICS[k]===ver)continue;PICS[k]=ver;
+    const url=ver?await api("picture",k):null;
+    $$(`[data-pv="${k}"]`).forEach(e=>{if(url){e.innerHTML=`<img src="${url}">`}else{e.textContent=e.classList.contains("slot")?"no slot":"not captured"}});
+    $$(`.needreq[data-cap="${k}"]`).forEach(e=>e.classList.toggle("need",!ver));
+  }
+}
+function lit(key){$$(".cap").forEach(e=>e.classList.toggle("lit",!!key&&(e.dataset.cap==key||e.dataset.cap2==key)))}
+
 function desc(){const d=$("#desc");if(META)d.textContent=META.modes[S.vars.mode]||""}
 
 /* ---------- sync with Python */
@@ -413,7 +463,8 @@ async function tick(){
       if(!ct.children.length)ct.innerHTML=Object.keys(s.calc).map(k=>`<div class="stat"><div class="k">${L[k]||k}</div><div class="v" data-c="${k}"></div></div>`).join("");
       Object.entries(s.calc).forEach(([k,v])=>{const e=ct.querySelector(`[data-c="${k}"]`);if(e&&e.textContent!==v)e.textContent=v});
       $("#calcNote").textContent=s.calc_note;$("#calcBack").textContent=s.calc_back;
-      $("#imgs").innerHTML=s.images.map(i=>`<div class="${!i.ok&&i.req?"miss":""}">${i.ok?"●":"○"} ${i.label}${!i.ok&&i.req?" · needed":""}</div>`).join("");
+      updatePics(s.pics);lit(s.lit);
+      $("#cashReading").textContent=s.cash_reader||"";$("#glyphInfo").textContent=s.glyph_info||"";$("#debugInfo").textContent=s.debug_info||"";
     }
   }catch(e){console.error(e)}
   setTimeout(tick,300);
@@ -421,7 +472,15 @@ async function tick(){
 async function init(){
   META=await api("meta");
   $("#kStart").textContent=META.start_key;$("#kStop").textContent=META.stop_key;
-  $("#pots").innerHTML=META.potions.map(([k,n,d])=>`<div class="opt" data-pot="${k}"><div class="t"><b>${n}</b><span class="sub">${d}</span></div><div class="sw"></div></div>`).join("");
+  $("#pots").innerHTML=META.potions.map(potRow).join("");
+  $("#capStages").innerHTML=META.stages.map(([k,l,req])=>capRow(k,l,req?"required":"optional",req)).join("");
+  $("#capShop").innerHTML=META.shop_buttons.map(([k,l,d])=>capRow(k,l,d,false)).join("");
+  $("#tips").innerHTML=[`<b>${META.start_key}</b> starts the selected mode, <b>${META.stop_key}</b> stops it - from anywhere, even in the game.`,
+    "Clicks getting missed? Raise “Hover before click” to 0.06 - 0.1.","Clicking too early after a rebirth? Set “Delay after rebirth” to 0.2 - 0.3.",
+    "Button not found? Lower “Color match” a little, or capture it again.","Keep the Roblox windows uncovered and not minimized while it runs - it reads the screen.",
+    `Debug recording keeps the last ${META.keep_runs} runs in debug/sessions.`,"Click an account card or tile to bring that Roblox window to the front.","Everything saves automatically."].map(t=>"•  "+t).join("<br>");
+  const teach=()=>{const v=$("#teachIn").value.trim();if(!v)return;api("teach",v);$("#teachIn").value="";toast("Teaching the cash reader - see the log")};
+  $("#teachBtn").onclick=teach;$("#teachIn").onkeydown=e=>{if(e.key=="Enter")teach()};
   $$("[data-pot]").forEach(o=>o.onclick=()=>{const n="pot."+o.dataset.pot,v=!S.vars[n];S.vars[n]=v;o.querySelector(".sw").classList.toggle("on",v);api("set",n,v)});
   $("#setGrid").innerHTML=META.settings.map(([k,l])=>`<div class="row"><label>${l}</label><input type="text" data-var="set.${k}" style="width:100px"></div>`).join("");
   bindSwitches();bindInputs();go("home");tick();

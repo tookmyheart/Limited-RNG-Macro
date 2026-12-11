@@ -3,6 +3,6 @@ numpy
 pyautogui
 keyboard
 Pillow
-customtkinter
+mss
 pywebview
 pygame

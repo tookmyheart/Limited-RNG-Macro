@@ -1,20 +1,19 @@
-"""Glass UI for the rebirth macro.
+"""Glass UI for the rebirth macro - the only window it has.
 
-The original App (rebirth_macro.py) still does all the work - it runs hidden in its own thread and this
-web window (pywebview) is just its face: it reads a snapshot of the App's state a few times a second and
-sends changes back as commands that run on the App's own thread.
+rebirth_macro.App does the work (settings, Roblox window monitor, captures, the macro itself) on a
+hidden tk root in its own thread. This web window (pywebview) is its face: the page reads a snapshot
+of the App's state a few times a second and sends changes back as commands that run on the App's
+own thread.
 
-Run:  py glass_ui.py        (or py rebirth_macro.py - it opens this by default; --classic for the old window)
+Run:  double-click 'Start Macro.bat'   (or: py glass_ui.py)
 """
 import base64
-import collections
 import os
 import threading
 import time
 import tkinter as tk
 
 import cv2
-import customtkinter as ctk
 import webview
 
 import rebirth_macro as rm
@@ -23,7 +22,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 SIMPLE_VARS = ["layout", "mode", "use_cash", "target", "reserve", "x10_cost", "upcost", "calc_cash", "calc_luck",
                "calc_earn", "calc_n", "debug_on", "wh_url", "wh_ping", "wh_every", "wh_buys", "wh_progress",
-               "wh_alerts", "shop_key", "drink_after", "potions_in_rebirth", "click_method"]
+               "wh_alerts", "shop_key", "drink_after", "potions_in_rebirth", "click_method", "teach_text"]
+
+
+def picture_keys():
+    """Every button picture the UI shows, with what it is."""
+    keys = [k for k, _, _ in rm.STAGES]
+    for k, _, _ in rm.POTIONS:
+        keys += ["potion_" + k, "drink_" + k]
+    keys += [k for k, _, _ in rm.SHOP_BUTTONS]
+    return keys
 
 
 class Api:
@@ -34,28 +42,17 @@ class Api:
         self._win = None
         self._ready = threading.Event()
         self._state = {}
-        self._logs = collections.deque(maxlen=500)
-        self._log_n = 0
         self._thumbs = {}
         self._was_running = False
 
     # ---------------------------------------------------------------- App thread (tk)
     def _run_tk(self):
-        root = ctk.CTk()
+        root = tk.Tk()
         root.withdraw()
         app = rm.App(root)
+        app.hide_ui = lambda: self._win and self._win.minimize()   # off the game while capturing / running
+        app.show_ui = lambda: self._win and self._win.restore()
         self._app = app
-        self._real_deiconify = root.deiconify
-        root.protocol("WM_DELETE_WINDOW", root.withdraw)     # closing the classic window just hides it
-        root.iconify = lambda: self._win and self._win.minimize()   # Start hides the UI from the game
-        root.deiconify = lambda: self._win and self._win.restore()
-        orig_log = app.log_msg
-
-        def log_msg(msg):
-            orig_log(msg)
-            self._logs.append((self._log_n, msg))
-            self._log_n += 1
-        app.log_msg = log_msg
         self._snap()
         self._ready.set()
         root.mainloop()
@@ -77,6 +74,15 @@ class Api:
             self._thumbs[k] = "data:image/jpeg;base64," + base64.b64encode(buf).decode() if ok else None
         return self._thumbs[k]
 
+    @staticmethod
+    def _pic_version(key):
+        """Changes whenever a picture is captured again or the layout switches folders."""
+        p = rm.img_path(key)
+        try:
+            return f"{p}|{os.path.getmtime(p)}"
+        except OSError:
+            return None
+
     def _snap(self):
         """Every 250 ms on the App thread: copy what the page shows into plain Python data."""
         a = self._app
@@ -96,15 +102,13 @@ class Api:
                     "gain": d.get("rb_gain") or d.get("rebirths", 0), "potions": d.get("potions", 0),
                     "rate": a._income_rate(name), "thumb": self._thumb(name, d.get("small"))})
             running = a._busy()
-            if self._was_running and not running and self._win:
-                self._win.restore()                          # back on screen when the macro stops
             self._was_running = running
             self._state = {
-                "vars": v, "accounts": accts, "running": running, "stage": a.stage_var.get(),
-                "calc": {k: w.cget("text") for k, w in a.calc_tiles.items()},
-                "calc_note": a.calc_note.cget("text"), "calc_back": a.calc_back.cget("text"),
-                "images": [{"key": k, "label": lbl, "req": req, "ok": os.path.exists(rm.img_path(k))}
-                           for k, lbl, req in rm.STAGES],
+                "vars": v, "accounts": accts, "running": running, "stage": a.stage_var.get(), "lit": a.lit,
+                "calc": dict(a.calc), "calc_note": a.calc_note, "calc_back": a.calc_back,
+                "pics": {k: self._pic_version(k) for k in picture_keys()},
+                "cash_reader": a.cash_reader_text, "glyph_info": a.glyph_info, "debug_info": a.debug_info,
+                "log_n": a.log_n,
             }
         except Exception as e:  # noqa - never let the UI loop die
             self._state["error"] = repr(e)
@@ -120,13 +124,23 @@ class Api:
     def meta(self):
         self._ready.wait(15)
         return {"potions": [list(p) for p in rm.POTIONS], "settings": [list(s) for s in rm.SETTINGS],
-                "modes": rm.MODE_HELP, "start_key": rm.START_KEY.upper(), "stop_key": rm.STOP_KEY.upper()}
+                "stages": [list(s) for s in rm.STAGES], "shop_buttons": [list(s) for s in rm.SHOP_BUTTONS],
+                "modes": rm.MODE_HELP, "start_key": rm.START_KEY.upper(), "stop_key": rm.STOP_KEY.upper(),
+                "keep_runs": rm.DEBUG_KEEP_SESSIONS}
 
     def state(self, since=0):
         s = dict(self._state)
-        s["logs"] = [m for n, m in list(self._logs) if n >= since]
-        s["log_n"] = self._log_n
+        logs = list(self._app.logs) if self._app else []
+        s["logs"] = [m for n, m in logs if n >= since]
         return s
+
+    def picture(self, key):
+        """A captured button picture as a data URL (None if it hasn't been captured)."""
+        try:
+            with open(rm.img_path(key), "rb") as f:
+                return "data:image/png;base64," + base64.b64encode(f.read()).decode()
+        except OSError:
+            return None
 
     def set(self, name, value):
         if name == "layout":
@@ -148,22 +162,28 @@ class Api:
     def use_cash(self, name):
         self._do(lambda: self._app._use_cash(name))
 
-    def test_webhook(self):
-        a = self._app
-        url, ping = self._state["vars"]["wh_url"].strip(), self._state["vars"]["wh_ping"]
-        if not url:
-            self._do(lambda: a.log_msg("Paste a Discord webhook URL first."))
-            return
-        threading.Thread(target=rm.send_test_webhook,
-                         args=(url, ping, lambda m: a.q.put(("log", m))), daemon=True).start()
+    def capture(self, key):
+        """Countdown, then drag a box over the button on a frozen screenshot."""
+        if key in picture_keys():
+            self._do(lambda: self._app.start_capture(key))
 
-    def classic(self):
-        """The old window - for capturing button pictures and teaching the cash reader."""
-        self._do(lambda: (self._real_deiconify(), self._app.root.lift()))
+    def test(self, key, slot_key=None):
+        """Look for a captured button on screen in 3 s and log whether it was found."""
+        if key in picture_keys():
+            self._do(lambda: self._app.test_find(key, slot_key or None))
+
+    def teach(self, text):
+        """Teach the cash reader: text is what W1's cash shows right now, e.g. $20.3T."""
+        def run():
+            self._app.teach_text.set(text)
+            self._app.teach_cash()
+        self._do(run)
+
+    def test_webhook(self):
+        self._do(self._app.test_webhook)
 
     def open_debug(self):
-        os.makedirs(rm.DEBUG_ROOT, exist_ok=True)
-        os.startfile(rm.DEBUG_ROOT)
+        self._do(self._app.open_debug)
 
 
 def main():
@@ -184,4 +204,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:                       # pythonw has no console: say what went wrong
+        import ctypes
+        import traceback
+        err = traceback.format_exc()
+        with open(os.path.join(HERE, "error.log"), "w", encoding="utf-8") as f:
+            f.write(err)
+        ctypes.windll.user32.MessageBoxW(None, err[-1500:] + "\n\n(saved to error.log)", "Rebirth Macro", 0x10)
