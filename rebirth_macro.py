@@ -629,11 +629,16 @@ def _classify_line(mask, boxes, H, db):
         while j < len(ents) and ents[j]["box"][0] - ents[j - 1]["box"][1] <= H * 0.8:
             j += 1
         ents = ents[i:j]
-        # the game shows at most 3 digits ("$20.3T", "$8.66T", "$512B"), so whatever follows the
-        # 3rd digit is the suffix: read it as a letter (a 'T' can look a lot like a '4')
+        # the game shows 3 digits ("$20.3T", "$8.66T", "$512B"), so whatever follows the 3rd digit
+        # is the suffix: read it as a letter (a 'T' can look a lot like a '4'). Exception: right
+        # as it reaches a new power of ten it briefly shows 4 ("$10.00T") - a 4th digit is kept
+        # only if it really is a digit AND a clear suffix letter comes straight after it.
         digits = 0
         for k in range(1, len(ents)):
             e = ents[k]
+            if digits == 3 and e["ch"] != "." and _fourth_digit(ents, k, H, db):
+                digits += 1
+                continue
             if digits >= 3 and e["ch"] != ".":
                 for e2 in ents[k:]:
                     if e2["g"] is not None:
@@ -643,6 +648,25 @@ def _classify_line(mask, boxes, H, db):
             if e["ch"] is not None and e["ch"].isdigit():
                 digits += 1
     return ents
+
+
+def _fourth_digit(ents, k, H, db):
+    """Is ents[k] a 4th digit (as in "$10.00T") rather than the start of the suffix?"""
+    e = ents[k]
+    if not (e["ch"] or "").isdigit() or e["d"] > GLYPH_GUESS_DIFF or k + 1 >= len(ents):
+        return False
+    nxt = ents[k + 1]
+    if nxt["g"] is None or nxt["box"][0] - e["box"][1] > H * 0.8:
+        return False
+    as_letter = classify(e["g"], db, SUFFIX_LETTERS)[1]
+    if e["d"] + GLYPH_MARGIN > as_letter:                 # looks about as much like a letter ('4' vs 'T')
+        return False
+    ch, d = classify(nxt["g"], db, SUFFIX_LETTERS, GLYPH_GUESS_DIFF)
+    if ch is None:
+        return False
+    if (nxt["ch"] or "").isdigit() and nxt["d"] + GLYPH_MARGIN < d:   # next one is clearly a digit too
+        return False
+    return True
 
 
 def read_text(rgb, db):
@@ -1068,27 +1092,109 @@ def make_grabber():
         return grab, "pyautogui (pip install mss for faster screenshots)"
 
 
-def roblox_windows():
-    """[(hwnd, (x, y, w, h) of its client area on screen)] for every visible Roblox window, left to right."""
+MAX_COVERED = 0.5        # a Roblox window more than half hidden behind other windows is ignored
+_EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM) if IS_WIN else None
+
+
+def _window_title(hwnd):
+    n = _user32.GetWindowTextLengthW(hwnd)
+    if not n:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    _user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def _frame_rect(hwnd):
+    """The window's visible frame (without the invisible resize shadow Windows adds around it)."""
+    r = wintypes.RECT()
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) == 0:
+            return r.left, r.top, r.right, r.bottom      # DWMWA_EXTENDED_FRAME_BOUNDS
+    except Exception:
+        pass
+    _user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def _on_screen(hwnd):
+    """Shown, not minimised and not cloaked (cloaked = on another virtual desktop, or a hidden
+    Windows shell/store window)."""
+    if not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd):
+        return False
+    v = ctypes.c_int(0)
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(v), 4) == 0 and v.value:
+            return False                                 # DWMWA_CLOAKED
+    except Exception:
+        pass
+    return True
+
+
+def roblox_windows(with_hidden=False):
+    """[(hwnd, (x, y, w, h) of its client area on screen)] for every Roblox window you can actually
+    see, left to right. A Roblox window that is minimised, on another virtual desktop, off the main
+    monitor, or mostly covered by other windows (e.g. a third Roblox maximised behind two
+    side-by-side ones) is skipped - reading or clicking it would really hit whatever is on top.
+    The macro's own windows don't count as covering. with_hidden=True also returns the skipped
+    ones as a second list of (hwnd, rect, why)."""
     if not IS_WIN:
-        return []
-    found = []
-    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        return ([], []) if with_hidden else []
+    order = []                                           # every top-level window, front to back
+    _user32.EnumWindows(_EnumProc(lambda h, _lp: order.append(h) or True), 0)
+    me = os.getpid()
+    above = []                                           # frames of the windows in front so far
+    found, hidden = [], []
+    for hwnd in order:
+        if not _on_screen(hwnd):
+            continue
+        if _window_title(hwnd) == "Roblox":
+            r = client_rect(hwnd)
+            if not r or r[2] < 200 or r[3] < 200:
+                hidden.append((hwnd, r, "off the main monitor or too small"))
+            else:
+                cov = _covered(r, above)
+                if cov > MAX_COVERED:
+                    hidden.append((hwnd, r, f"{cov:.0%} covered by other windows"))
+                else:
+                    found.append((hwnd, r))
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        ex = _user32.GetWindowLongW(hwnd, -20)           # GWL_EXSTYLE
+        if pid.value == me or ex & 0x20:                 # ours, or click-through overlay (WS_EX_TRANSPARENT)
+            continue
+        l, t, rr, b = _frame_rect(hwnd)
+        if rr - l > 0 and b - t > 0:
+            above.append((l, t, rr, b))
+    found.sort(key=lambda w: (w[1][0], w[1][1]))
+    return (found, hidden) if with_hidden else found
 
-    def cb(hwnd, _lp):
-        if _user32.IsWindowVisible(hwnd) and not _user32.IsIconic(hwnd):
-            n = _user32.GetWindowTextLengthW(hwnd)
-            if n:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                _user32.GetWindowTextW(hwnd, buf, n + 1)
-                if buf.value == "Roblox":
-                    r = client_rect(hwnd)
-                    if r and r[2] >= 200 and r[3] >= 200:
-                        found.append((hwnd, r))
-        return True
 
-    _user32.EnumWindows(proc(cb), 0)
-    return sorted(found, key=lambda w: (w[1][0], w[1][1]))
+def skipped_roblox_note():
+    """'' or a line saying which Roblox windows are being ignored and why."""
+    if not IS_WIN:
+        return ""
+    _, hidden = roblox_windows(with_hidden=True)
+    if not hidden:
+        return ""
+    whys = sorted({why for _, _, why in hidden})
+    return (f"Ignoring {len(hidden)} hidden Roblox window{'s' if len(hidden) > 1 else ''} ({'; '.join(whys)}). "
+            "Bring a window to the front if you want it used.")
+
+
+def _covered(rect, above, step=8):
+    """Fraction of rect (x, y, w, h) hidden under the given (l, t, r, b) frames."""
+    x, y, w, h = rect
+    if not above:
+        return 0.0
+    gw, gh = max(w // step, 1), max(h // step, 1)
+    mask = np.zeros((gh, gw), bool)
+    for l, t, r, b in above:
+        c0, c1 = max((l - x) // step, 0), min(-(-(r - x) // step), gw)
+        r0, r1 = max((t - y) // step, 0), min(-(-(b - y) // step), gh)
+        if c0 < c1 and r0 < r1:
+            mask[r0:r1, c0:c1] = True
+    return float(mask.mean())
 
 
 def focused_roblox(wins):
@@ -2510,6 +2616,7 @@ class App:
         self.q = queue.Queue()
         self.stop_event = threading.Event()
         self.worker = None
+        self.run_hwnds = None          # while running: the Roblox windows the run started with
         self.closing = False
         self.lit = None              # the button the macro is on right now (highlighted in the UI)
         self.running_mode = None
@@ -2759,9 +2866,15 @@ class App:
         while not self.closing:
             try:
                 wins = roblox_windows()
-                multi = len(wins) > 1
+                pinned = self.run_hwnds if self._busy() else None
+                if pinned:
+                    wins = [(h, client_rect(h)) for h in pinned]       # keep the slots so W numbers stay put
+                multi = len(wins) > 1 or bool(pinned and len(pinned) > 1)
                 out = []
-                for i, (hwnd, (x, y, w, h)) in enumerate(wins[:4]):
+                for i, (hwnd, rect) in enumerate(wins[:4]):
+                    if rect is None:                       # minimised/closed mid-run
+                        continue
+                    x, y, w, h = rect
                     bgr = grab((x, y, w, h))
                     rx0, ry0, rx1, ry1 = cash_roi(w, h)
                     v, text = read_cash(np.ascontiguousarray(bgr[ry0:ry1, rx0:rx1, ::-1]), self.glyphs,
@@ -2827,7 +2940,7 @@ class App:
 
     def _update_cash_reader(self):
         if not self.accounts:
-            self.cash_reader_text = "No Roblox window found."
+            self.cash_reader_text = "No visible Roblox window. " + skipped_roblox_note()
             return
         parts = []
         for n in sorted(self.accounts):
@@ -2843,7 +2956,7 @@ class App:
             return
         wins = roblox_windows()
         if not wins:
-            self.log_msg("[!] No Roblox window found.")
+            self.log_msg("[!] No visible Roblox window. " + skipped_roblox_note())
             return
         _, (x, y, w, h) = wins[0]
         grab, _ = make_grabber()
@@ -3176,13 +3289,19 @@ class App:
             elif wins and cfg["fit_windows"] and cfg["ref_size"] and fit_windows(wins, *cfg["ref_size"], log):
                 time.sleep(1.0)                                # let the game re-layout its menus
                 wins = roblox_windows()
+            self.run_hwnds = None
             if not wins:
-                log(f"No Roblox window found - using the whole screen. (screenshots via {grab_name})")
+                log(f"No visible Roblox window - using the whole screen. (screenshots via {grab_name})")
+                if skipped_roblox_note():
+                    log("  " + skipped_roblox_note())
                 engines = [Engine(self, cfg, grab)]
             else:
                 multi = len(wins) > 1
                 engines = [Engine(self, cfg, grab, h, f"[W{i + 1}] " if multi else "")
                            for i, (h, _) in enumerate(wins)]
+                self.run_hwnds = [h for h, _ in wins]
+                if skipped_roblox_note():
+                    log("  " + skipped_roblox_note())
                 log(f"Layout: {LAYOUT_NAMES[cfg['layout']]}. Found {len(wins)} Roblox window{'s' if multi else ''}"
                     + (" - taking turns between them (W1 = leftmost)" if multi else "")
                     + f". (screenshots via {grab_name})")
