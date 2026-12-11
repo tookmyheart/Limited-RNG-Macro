@@ -10,3 +10,6 @@ __pycache__/
 *_backup.py
 *.zip
 images/glyphs_mislabeled/
+
+# characters the cash reader taught itself (specific to your window size)
+images/glyphs_auto/

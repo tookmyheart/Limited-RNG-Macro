@@ -356,9 +356,16 @@ def sig_changed(a, b):
 
 # ---------------------------------------------------------------- reading the cash (top-left HUD)
 GLYPH_DIR = os.path.join(IMG_DIR, "glyphs")
+AUTO_GLYPH_DIR = os.path.join(IMG_DIR, "glyphs_auto")    # characters the reader taught itself
 GLYPH_H, GLYPH_W = 20, 16
 SUFFIXES = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc"]
-GLYPH_MAX_DIFF = 0.12
+SUFFIX_LETTERS = {ch for s in SUFFIXES for ch in s}
+GLYPH_MAX_DIFF = 0.12      # a glyph closer than this to a template is that character
+GLYPH_GUESS_DIFF = 0.22    # looser limit, only used when the rest of the line backs the guess up
+GLYPH_MARGIN = 0.05        # ...and the runner-up character has to be at least this much worse
+CASH_REF_HS = (16, 23)     # digit heights (px) the cash glyphs were taught at (side-by-side, fullscreen)
+AUTO_LEARN_READS = 3       # a guessed read must come back identical this many times before it's learned
+AUTO_MAX_PER_CHAR = 12
 
 
 def cash_mask(rgb):
@@ -429,6 +436,60 @@ def split_glyphs(mask):
     return [tuple(m) for m in merged], H
 
 
+def rescale_to(rgb, H, ref):
+    """Scale an image so text H px tall becomes `ref` px tall (no-op when it's already close)."""
+    f = ref / H
+    if abs(f - 1) < 0.06:
+        return rgb
+    return cv2.resize(rgb, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC if f > 1 else cv2.INTER_AREA)
+
+
+def cash_lines(rgb):
+    """The cash line at its own size and scaled to each height the glyphs were taught at, so one
+    set of glyphs covers small windows, side-by-side and fullscreen.
+    Yields (mask, glyph boxes, digit height)."""
+    mask = cash_mask(rgb)
+    boxes, H = split_glyphs(mask)
+    if not boxes:                                   # tiny window: text too small to find, look bigger
+        rgb = cv2.resize(rgb, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        mask = cash_mask(rgb)
+        boxes, H = split_glyphs(mask)
+        if not boxes:
+            return
+    yield mask, boxes, H
+    for ref in sorted(CASH_REF_HS, key=lambda r: abs(r - H)):
+        scaled = rescale_to(rgb, H, ref)
+        if scaled is not rgb:
+            m = cash_mask(scaled)
+            b, h = split_glyphs(m)
+            if b:
+                yield m, b, h
+
+
+def cash_line(rgb):
+    """The best-reading variant from cash_lines: (mask, glyph boxes, digit height)."""
+    best = None
+    for mask, boxes, H in cash_lines(rgb):
+        best = best or (mask, boxes, H)
+    return best or (cash_mask(rgb), [], 0)
+
+
+def glyph_code(ch):
+    """File name part for a character. Windows file names ignore case, so lower-case letters
+    get their own prefix ('a' -> 'lc_a', otherwise it would overwrite 'A')."""
+    if ch == "$":
+        return "dollar"
+    if ch == ".":
+        return "dot"
+    return "lc_" + ch if ch.islower() else ch
+
+
+def code_char(code):
+    if code.startswith("lc_"):
+        return code[3:]
+    return {"dollar": "$", "dot": "."}.get(code, code)
+
+
 def load_glyphs(folder=None):
     """{char: [normalised glyph, ...]} from images/glyphs/<code>_<n>.png (or another folder)."""
     folder = folder or GLYPH_DIR
@@ -438,59 +499,159 @@ def load_glyphs(folder=None):
     for f in os.listdir(folder):
         if not f.endswith(".png"):
             continue
-        code = f.rsplit("_", 1)[0]
-        ch = {"dollar": "$", "dot": "."}.get(code, code)
+        ch = code_char(f.rsplit("_", 1)[0])
         im = cv2.imread(os.path.join(folder, f), cv2.IMREAD_GRAYSCALE)
-        if im is not None:
+        if im is not None and im.shape == (GLYPH_H, GLYPH_W):
             db.setdefault(ch, []).append(im.astype(np.float32) / 255)
     return db
 
 
-def classify(g, db, only=None):
-    best, bd = None, 9.0
-    for ch, refs in db.items():
-        if only is not None and ch not in only:
+def save_glyph(folder, ch, g, limit=16):
+    """Write one normalised glyph as <code>_<n>.png. False when that character is already full."""
+    os.makedirs(folder, exist_ok=True)
+    code = glyph_code(ch)
+    taken = {f for f in os.listdir(folder) if f.rsplit("_", 1)[0] == code}
+    if len(taken) >= limit:
+        return False
+    n = 0
+    while f"{code}_{n}.png" in taken:
+        n += 1
+    cv2.imwrite(os.path.join(folder, f"{code}_{n}.png"), (g * 255).astype(np.uint8))
+    return True
+
+
+_BANKS = []        # [(db, chars, stacked refs)] - recent glyph dicts as one array each
+
+
+def _bank(db):
+    for d, chars, arr in _BANKS:
+        if d is db and len(chars) == sum(len(v) for v in db.values()):
+            return chars, arr
+    chars = [ch for ch, refs in db.items() for _ in refs]
+    arr = np.stack([r for refs in db.values() for r in refs]) if chars else np.zeros((0, GLYPH_H, GLYPH_W), np.float32)
+    _BANKS[:] = [b for b in _BANKS if b[0] is not db][-7:] + [(db, chars, arr)]
+    return chars, arr
+
+
+def _shifts(g):
+    """g nudged by up to 1 px each way: a glyph cut one pixel off still matches."""
+    p = np.pad(g, 1)
+    return np.stack([p[1 + dy:1 + dy + GLYPH_H, 1 + dx:1 + dx + GLYPH_W]
+                     for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+
+
+def rank(g, db, only=None):
+    """[(distance, char)] best first, one entry per character."""
+    chars, arr = _bank(db)
+    if not chars:
+        return []
+    d = np.abs(_shifts(g)[:, None] - arr[None]).mean(axis=(2, 3)).min(axis=0)
+    best = {}
+    for ch, v in zip(chars, d.tolist()):
+        if (only is None or ch in only) and v < best.get(ch, 9.0):
+            best[ch] = v
+    return sorted((v, ch) for ch, v in best.items())
+
+
+def classify(g, db, only=None, limit=GLYPH_MAX_DIFF, margin=0.0):
+    """Best character for glyph g, or None if nothing is within `limit` (or the runner-up is
+    closer than `margin` behind). Returns (char, distance)."""
+    r = rank(g, db, only)
+    if not r:
+        return None, 9.0
+    d, ch = r[0]
+    if d > limit or (margin and len(r) > 1 and r[1][0] - d < margin):
+        return None, d
+    return ch, d
+
+
+def _merge_db(*dbs):
+    out = {}
+    for db in dbs:
+        for ch, refs in db.items():
+            out.setdefault(ch, []).extend(refs)
+    return out
+
+
+def read_cash_glyphs(rgb, db):
+    """Cut the cash line into glyphs and classify them, trying it at every size cash_lines offers
+    and keeping the cleanest read. Returns (entries, H); each entry is
+    {"ch": char or None, "d": distance, "g": normalised glyph or None for '.', "box": ...}."""
+    best, best_score, best_H = [], None, 0
+    for mask, boxes, H in cash_lines(rgb):
+        ents = _classify_line(mask, boxes, H, db)
+        text = "".join(e["ch"] or "?" for e in ents)
+        ds = [e["d"] for e in ents if e["g"] is not None]
+        score = (parse_cash(text) is None, text.count("?"), sum(ds) / max(len(ds), 1))
+        if best_score is None or score < best_score:
+            best, best_score, best_H = ents, score, H
+        if score[0] is False and score[2] < 0.06:   # clean read: no need to try other sizes
+            break
+    return best, best_H
+
+
+def _classify_line(mask, boxes, H, db):
+    ents = []
+    for x0, x1, y0, y1 in boxes:
+        if y1 - y0 <= H * 0.4 and (x1 - x0) <= H * 0.5:
+            ents.append({"ch": ".", "d": 0.0, "g": None, "box": (x0, x1, y0, y1)})
             continue
-        for r in refs:
-            d = float(np.abs(g - r).mean())
-            if d < bd:
-                best, bd = ch, d
-    return (best, bd) if bd <= GLYPH_MAX_DIFF else (None, bd)
+        g = norm_glyph(mask[y0:y1, x0:x1])
+        ch, d = classify(g, db)
+        ents.append({"ch": ch, "d": d, "g": g, "box": (x0, x1, y0, y1)})
+    # the '$' is always the character right before the first digit: if it didn't match (it
+    # varies most between sizes), take it from its position instead
+    if not any(e["ch"] == "$" for e in ents):
+        k = next((k for k, e in enumerate(ents) if e["ch"] is not None and e["ch"].isdigit()), None)
+        p = ents[k - 1]["box"] if k else None
+        # it's the tall, narrow one ('$' pokes out above and below the digits)
+        if k and ents[k - 1]["ch"] is None and ents[k - 1]["g"] is not None \
+                and p[3] - p[2] >= H * 1.06 and p[1] - p[0] <= H * 0.8 \
+                and ents[k]["box"][0] - p[1] <= H * 0.8 \
+                and not any(e["ch"] is None and e["g"] is not None for e in ents[:k - 1]
+                            if e["box"][3] - e["box"][2] >= H * 0.85 and e["box"][1] - e["box"][0] <= H * 1.2):
+            ents[k - 1]["ch"] = "$"
+    # a dot too small to survive (tiny windows) still leaves a gap: put it back, so "$8.17T"
+    # never reads as "$817T"
+    gaps = [ents[k + 1]["box"][0] - ents[k]["box"][1] for k in range(len(ents) - 1)
+            if ents[k]["g"] is not None and ents[k + 1]["g"] is not None]
+    if gaps and not any(e["ch"] == "." for e in ents):
+        normal = sorted(gaps)[len(gaps) // 2]
+        for k in range(len(ents) - 1):
+            a, b = ents[k], ents[k + 1]
+            if a["g"] is not None and b["g"] is not None and (a["ch"] or "").isdigit() \
+                    and (b["ch"] or "?") in "0123456789?" \
+                    and b["box"][0] - a["box"][1] >= max(normal + H * 0.22, H * 0.3):
+                x = a["box"][1]
+                ents.insert(k + 1, {"ch": ".", "d": 0.0, "g": None, "box": (x, x, a["box"][3], a["box"][3])})
+                break
+    # keep only the run that starts at the first '$' (floating "+$182M" popups sit further right)
+    i = next((k for k, e in enumerate(ents) if e["ch"] == "$"), None)
+    if i is not None:
+        j = i + 1
+        while j < len(ents) and ents[j]["box"][0] - ents[j - 1]["box"][1] <= H * 0.8:
+            j += 1
+        ents = ents[i:j]
+        # the game shows at most 3 digits ("$20.3T", "$8.66T", "$512B"), so whatever follows the
+        # 3rd digit is the suffix: read it as a letter (a 'T' can look a lot like a '4')
+        digits = 0
+        for k in range(1, len(ents)):
+            e = ents[k]
+            if digits >= 3 and e["ch"] != ".":
+                for e2 in ents[k:]:
+                    if e2["g"] is not None:
+                        e2["ch"], e2["d"] = classify(e2["g"], db, SUFFIX_LETTERS)
+                ents = ents[:k + 2]                  # a suffix is at most 2 letters
+                break
+            if e["ch"] is not None and e["ch"].isdigit():
+                digits += 1
+    return ents
 
 
 def read_text(rgb, db):
     """Read the cash line in an RGB image. Returns (text, glyph boxes, H); unknown glyphs are '?'."""
-    mask = cash_mask(rgb)
-    boxes, H = split_glyphs(mask)
-    out = []
-    for x0, x1, y0, y1 in boxes:
-        h = y1 - y0
-        if h <= H * 0.4 and (x1 - x0) <= H * 0.5:
-            out.append(".")
-            continue
-        ch, _ = classify(norm_glyph(mask[y0:y1, x0:x1]), db)
-        out.append(ch or "?")
-    # keep only the run that starts at the first '$' (floating "+$182M" popups sit further right)
-    if "$" in out:
-        i = out.index("$")
-        j = i + 1
-        while j < len(boxes) and boxes[j][0] - boxes[j - 1][1] <= H * 0.8:
-            j += 1
-        out, boxes = out[i:j], boxes[i:j]
-        # the game shows at most 3 digits ("$20.3T", "$8.66T", "$512B"), so whatever follows
-        # the 3rd digit is the suffix: read it as a letter (a 'T' can look a lot like a '4')
-        letters = {s for s in SUFFIXES if s} | {s[:1] for s in SUFFIXES if s}
-        digits = 0
-        for k in range(1, len(out)):
-            if digits >= 3 and out[k] != ".":
-                x0, x1, y0, y1 = boxes[k]
-                ch, _ = classify(norm_glyph(mask[y0:y1, x0:x1]), db, letters)
-                out[k] = ch or "?"
-                out, boxes = out[:k + 1], boxes[:k + 1]
-                break
-            if out[k].isdigit():
-                digits += 1
-    return "".join(out), boxes, H
+    ents, H = read_cash_glyphs(rgb, db)
+    return "".join(e["ch"] or "?" for e in ents), [e["box"] for e in ents], H
 
 
 def parse_cash(text):
@@ -501,14 +662,14 @@ def parse_cash(text):
     num = ""
     while s and (s[0].isdigit() or s[0] == "."):
         num, s = num + s[0], s[1:]
-    if not num or num.count(".") > 1 or "?" in s[:2]:
+    if not num or num.count(".") > 1 or num == "." or "?" in s[:2]:
         return None
     suf = ""
     for cand in sorted(SUFFIXES, key=len, reverse=True):
         if cand and s.startswith(cand):
             suf = cand
             break
-    if not suf and s[:1].isalpha():
+    if not suf and (s[:1].isalpha() or "." in num):    # decimals only ever come with a suffix
         return None
     return float(num) * 1000 ** SUFFIXES.index(suf)
 
@@ -539,11 +700,221 @@ def parse_amount(s):
         return None
 
 
+class CashReader:
+    """Reads the cash and keeps itself working without anyone typing labels in.
+
+    * Any window size: each read is also tried scaled to the sizes the glyphs were taught at.
+    * Self-teaching: when a character doesn't match well enough (new window size, new
+      suffix like 'Qa' once the cash reaches quadrillions), it works out what the character must
+      be from the rest of the line - the digits it can read, the "at most 3 digits, then a
+      suffix" format, and the last cash it read for that window. Only when that guess comes back
+      identical AUTO_LEARN_READS times in a row is it used and saved to images/glyphs_auto, and a
+      character is never saved if it already looks like a *different* character (that's how the
+      old mislabelled templates broke trillions). Delete images/glyphs_auto to forget it all.
+    """
+
+    def __init__(self, folder=AUTO_GLYPH_DIR):
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.auto = load_glyphs(folder)
+        self.last = {}          # key -> (value, time) of the last sure read
+        self.pending = {}       # key -> (guessed text, times seen in a row)
+        self.learned = 0
+
+    def read(self, rgb, db, key="W1"):
+        """Cash in a window's HUD crop -> (value or None, text it saw)."""
+        with self.lock:
+            full = self._db = _merge_db(db, self.auto)
+            ents, H = read_cash_glyphs(rgb, full)
+            text = "".join(e["ch"] or "?" for e in ents)
+            v = parse_cash(text)
+            if v is not None:
+                self.pending.pop(key, None)
+                self.last[key] = (v, time.time())
+                return v, text
+            guess = self._guess(ents, full, key) or self._guess_digit(ents, key)
+            if guess is None:
+                self.pending.pop(key, None)
+                return None, text
+            gtext, gv, fixes = guess
+            seen = self.pending.get(key)
+            n = seen[1] + 1 if seen and seen[0] == gtext else 1
+            self.pending[key] = (gtext, n)
+            if n < AUTO_LEARN_READS:
+                return None, text
+            self.pending.pop(key, None)
+            for g, ch in fixes:
+                self._learn(g, ch, full)
+            self.last[key] = (gv, time.time())
+            return gv, gtext
+
+    def _guess(self, ents, db, key):
+        """Work out the unreadable characters from the rest of the line.
+        Returns (text, value, [(glyph, char) to learn]) or None."""
+        if len(ents) < 3 or ents[0]["ch"] != "$":
+            return None
+        chars = [e["ch"] for e in ents]
+        fixes, fixed = [], []
+        # 1) number part: '?' -> the closest digit, if it's clearly closer than any other digit
+        k, digits = 1, 0
+        while k < len(ents) and digits < 3:
+            e = ents[k]
+            if chars[k] == "." or (chars[k] or "").isdigit():
+                digits += chars[k] != "."
+                k += 1
+                continue
+            if chars[k] is not None:                 # a letter: the suffix starts here
+                break
+            ch, _ = classify(e["g"], db, None, GLYPH_GUESS_DIFF, GLYPH_MARGIN)
+            if ch is None or not ch.isdigit():       # not clearly a digit: must be the suffix
+                break
+            chars[k] = ch
+            fixes.append((e["g"], ch))
+            fixed.append(k)
+            digits += 1
+            k += 1
+        num = "".join(chars[1:k])
+        if not num or num.count(".") > 1 or num.startswith(".") or num.endswith("."):
+            return None
+        tail = ents[k:k + 2]
+        tchars = chars[k:k + 2]
+        # 2) suffix: whichever suffix fits the letters it can read and the last known cash
+        if not tail or all(c is not None for c in tchars):
+            if any(c is None for c in tchars):
+                return None
+            text = "$" + num + "".join(tchars)
+            v = parse_cash(text)
+            if v is None or not fixes or not self._digits_fit(chars[:k] + tchars, fixed, key):
+                return None
+            return text, v, fixes
+        cands = []
+        for idx, s in enumerate(SUFFIXES):
+            if not s or len(s) > len(tail):
+                continue
+            ok = True
+            for pos, letter in enumerate(s):
+                c = tchars[pos]
+                if c is not None and c != letter:
+                    ok = False
+                    break
+                if c is None:
+                    # a letter it already knows would have matched - unless it's only a near miss
+                    near, _ = classify(tail[pos]["g"], db, {letter}, GLYPH_GUESS_DIFF)
+                    if letter in db and near is None:
+                        ok = False
+                        break
+            if ok and len(s) == len(tail):
+                cands.append((idx, s))
+        if not cands:
+            return None
+        base = float(num)
+        last = self._last(key)
+        if last:
+            idx, s = min(cands, key=lambda c: abs(np.log10(max(base * 1000 ** c[0], 1e-9) / last)))
+            if abs(np.log10(base * 1000 ** idx / last)) > 1.5:     # nowhere near the last cash
+                return None
+        else:
+            known = [i for i, s in enumerate(SUFFIXES) if s and all(ch in db for ch in s)]
+            top = max(known, default=0)
+            above = [c for c in cands if c[0] > top]   # cash only grows: a new suffix is a bigger one
+            if not above:
+                return None
+            idx, s = min(above)
+        if fixed and not self._digits_fit(chars[:k] + list(s), fixed, key):
+            return None
+        for pos, letter in enumerate(s):
+            if tchars[pos] is None:
+                fixes.append((tail[pos]["g"], letter))
+        text = "$" + num + s
+        return text, base * 1000 ** idx, fixes
+
+    def _digits_fit(self, chars, fixed, key):
+        """Guessed digits are only trusted when each one is also the digit that keeps the cash
+        closest to the last sure read (and clearly so): a shape guess alone can turn an 8 into a 9."""
+        last = self._last(key)
+        if not last:
+            return False
+        lastpos = max((i for i, c in enumerate(chars) if c is not None and c.isdigit()), default=-1)
+        for k in fixed:
+            if k == lastpos:
+                # the last digit ticks up as cash comes in, so history can't pin it down: the
+                # shape picked it, history only has to agree it's in the right ballpark
+                v = parse_cash("".join(c or "?" for c in chars))
+                if v is None or v <= 0 or abs(np.log(v / last)) > 0.05:
+                    return False
+                continue
+            tries = []
+            for d in "0123456789":
+                v = parse_cash("".join(chars[:k]) + d + "".join(c or "?" for c in chars[k + 1:]))
+                if v is not None and v > 0:
+                    tries.append((abs(np.log(v / last)), d))
+            tries.sort()
+            if not tries or tries[0][1] != chars[k] or tries[0][0] > 0.05 \
+                    or (len(tries) > 1 and tries[1][0] < tries[0][0] * 2 + 0.005):
+                return False
+        return True
+
+    def _guess_digit(self, ents, key):
+        """One digit it has never seen: the only digit that keeps the cash close to what it read
+        a moment ago ("$8.16T" then "$?.17T" -> 8). Needs a recent sure read."""
+        last = self._last(key)
+        chars = [e["ch"] for e in ents]
+        unknown = [k for k, e in enumerate(ents) if e["ch"] is None and e["g"] is not None]
+        if not last or len(unknown) != 1 or len(ents) < 3 or chars[0] != "$":
+            return None
+        k = unknown[0]
+        after = chars[k + 1:]
+        if not any(c is not None and c.isdigit() for c in after):
+            return None                     # the last digit keeps changing: history can't tell it
+        tries = []
+        for d in "0123456789":
+            text = "".join(chars[:k]) + d + "".join(c or "?" for c in chars[k + 1:])
+            v = parse_cash(text)
+            if v is not None and v > 0:
+                tries.append((abs(np.log(v / last)), d, text, v))
+        tries.sort()
+        if not tries or tries[0][0] > 0.05 or (len(tries) > 1 and tries[1][0] < tries[0][0] * 2 + 0.005):
+            return None
+        _, d, text, v = tries[0]
+        shape = rank(ents[k]["g"], self._db, set("0123456789"))
+        mine = next((x for x, c in shape if c == d), None)
+        if shape and shape[0][1] != d and (mine is None or shape[0][0] + 0.02 < mine):
+            return None                     # the shape clearly says another digit
+        return text, v, [(ents[k]["g"], d)]
+
+    def _last(self, key):
+        v = self.last.get(key)
+        return v[0] if v and v[0] > 0 and time.time() - v[1] < 900 else None
+
+    def _plausible(self, key, v):
+        last = self._last(key)
+        return last is None or v <= 0 or abs(np.log10(v / last)) <= 1.5
+
+    def _learn(self, g, ch, db):
+        if g is None:
+            return
+        other = [r for r in rank(g, db) if r[1] != ch]
+        if other and other[0][0] <= GLYPH_MAX_DIFF * 0.75:   # looks like another character: refuse
+            return
+        if save_glyph(self.folder, ch, g, AUTO_MAX_PER_CHAR):
+            self.auto.setdefault(ch, []).append(g)
+            self.learned += 1
+
+
+CASH = CashReader()
+
+
+def read_cash(rgb, db, key="W1"):
+    """Cash in a window's HUD crop -> (value or None, text it saw). Teaches itself (see CashReader)."""
+    return CASH.read(rgb, db, key)
+
+
 def teach_glyphs(rgb, label):
     """Save the glyphs of the cash line in `rgb`, labelled with `label` (e.g. '$1.05T').
     Returns (ok, message)."""
-    mask = cash_mask(rgb)
-    boxes, H = split_glyphs(mask)
+    mask, boxes, H = cash_line(rgb)
+    if not boxes:
+        return False, "couldn't find the cash on screen - try again"
     label = label.strip().replace(" ", "")
     if not label.startswith("$"):
         label = "$" + label
@@ -557,18 +928,10 @@ def teach_glyphs(rgb, label):
     boxes = boxes[start:end]
     if len(boxes) != len(label):
         return False, f"found {len(boxes)} characters but '{label}' has {len(label)} - try again"
-    os.makedirs(GLYPH_DIR, exist_ok=True)
     saved = 0
     for (x0, x1, y0, y1), ch in zip(boxes, label):
-        if ch == ".":
-            continue
-        code = {"$": "dollar"}.get(ch, ch)
-        g = norm_glyph(mask[y0:y1, x0:x1])
-        n = len([f for f in os.listdir(GLYPH_DIR) if f.startswith(code + "_")])
-        if n >= 16:
-            continue
-        cv2.imwrite(os.path.join(GLYPH_DIR, f"{code}_{n}.png"), (g * 255).astype(np.uint8))
-        saved += 1
+        if ch != "." and save_glyph(GLYPH_DIR, ch, norm_glyph(mask[y0:y1, x0:x1])):
+            saved += 1
     return True, f"learned {saved} characters from {label}"
 
 
@@ -579,6 +942,7 @@ def cash_roi(w, h):
 
 # ---------------------------------------------------------------- reading the rebirth count (Progress header)
 REBIRTH_GLYPH_DIR = os.path.join(IMG_DIR, "glyphs_rebirth")
+REBIRTH_REF_H = 14         # digit height (px) the rebirth glyphs are stored at
 
 
 def rebirth_mask(rgb):
@@ -629,13 +993,29 @@ def header_words(mask):
     return words, H
 
 
+def rebirth_words(rgb):
+    """header_words at any window size: scales the image so the text is REBIRTH_REF_H px tall."""
+    mask = rebirth_mask(rgb)
+    words, H = header_words(mask)
+    if not words:
+        rgb = cv2.resize(rgb, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        mask = rebirth_mask(rgb)
+        words, H = header_words(mask)
+        if not words:
+            return mask, [], 0
+    scaled = rescale_to(rgb, H, REBIRTH_REF_H)
+    if scaled is not rgb:
+        mask = rebirth_mask(scaled)
+        words, H = header_words(mask)
+    return mask, words, H
+
+
 def read_rebirth(rgb, db):
     """The rebirth count from the Progress header ('★ Rebirth 8460 • luck x2116' -> 8460), or None.
     It's the first word made only of known digits ('Rebirth' and 'x2116' contain letters)."""
     if not db:
         return None
-    mask = rebirth_mask(rgb)
-    words, H = header_words(mask)
+    mask, words, H = rebirth_words(rgb)
     for word in words:
         out = ""
         for x0, x1, y0, y1 in word:
@@ -654,8 +1034,7 @@ def read_rebirth(rgb, db):
 
 def teach_rebirth_glyphs(rgb, word_labels):
     """Save digit glyphs from header words. word_labels: {word index: '8460'} ('.' is skipped)."""
-    mask = rebirth_mask(rgb)
-    words, H = header_words(mask)
+    mask, words, H = rebirth_words(rgb)
     os.makedirs(REBIRTH_GLYPH_DIR, exist_ok=True)
     saved = 0
     for i, label in word_labels.items():
@@ -1369,8 +1748,7 @@ class Engine:
             w, h = pyautogui.size()
         x0, y0, x1, y1 = cash_roi(w, h)
         bgr = self.grab((x + x0, y + y0, x1 - x0, y1 - y0))
-        text, _, _ = read_text(np.ascontiguousarray(bgr[:, :, ::-1]), self.cfg["glyphs"])
-        v = parse_cash(text)
+        v, text = read_cash(np.ascontiguousarray(bgr[:, :, ::-1]), self.cfg["glyphs"], self.win)
         if v is None and self.dbg:
             self.dbg.log(f"[{self.win}] cash read failed - saw '{text}'")
             if time.time() - getattr(self, "cash_fail_shot", 0) > 30:
@@ -2845,11 +3223,12 @@ class App:
                 for i, (hwnd, (x, y, w, h)) in enumerate(wins[:4]):
                     bgr = grab((x, y, w, h))
                     rx0, ry0, rx1, ry1 = cash_roi(w, h)
-                    text, _, _ = read_text(np.ascontiguousarray(bgr[ry0:ry1, rx0:rx1, ::-1]), self.glyphs)
+                    v, text = read_cash(np.ascontiguousarray(bgr[ry0:ry1, rx0:rx1, ::-1]), self.glyphs,
+                                        f"W{i + 1}" if multi else "Roblox")
                     small = cv2.resize(bgr, (max(w // 6, 1), max(h // 6, 1)), interpolation=cv2.INTER_AREA)
                     bx0, by0, bx1, by1 = rebirth_roi(w, h)
                     rb = read_rebirth(np.ascontiguousarray(bgr[by0:by1, bx0:bx1, ::-1]), self.rb_glyphs)
-                    out.append((f"W{i + 1}" if multi else "Roblox", hwnd, parse_cash(text), text, small, rb))
+                    out.append((f"W{i + 1}" if multi else "Roblox", hwnd, v, text, small, rb))
                 self.q.put(("monitor", out))
             except Exception:  # noqa - a window closing mid-grab etc.
                 pass
@@ -2863,7 +3242,7 @@ class App:
         running = self._busy()
         for name, hwnd, cash, raw, small, rb in found:
             a = self.accounts.setdefault(name, {"status": "Idle", "state": "idle", "rebirths": 0, "potions": 0})
-            a.update(hwnd=hwnd, raw=raw, small=small)
+            a.update(hwnd=hwnd, raw=raw, small=small, cash_now=cash)
             if rb is not None and not running and rb >= a.get("rb", 0):
                 a["rb"] = rb                          # only when idle - while running the macro reports it
             if cash is not None:
@@ -2977,9 +3356,12 @@ class App:
 
     # ---------- cash reader
     def _update_glyph_info(self):
-        known = sorted(self.glyphs)
-        digits = [d for d in "0123456789" if d not in self.glyphs]
+        allg = _merge_db(self.glyphs, CASH.auto)
+        known = sorted(allg)
+        digits = [d for d in "0123456789" if d not in allg]
         txt = "Knows:  " + " ".join(k for k in known if k != "$") + "   ($ and . too)"
+        n_auto = sum(len(v) for v in CASH.auto.values())
+        txt += f"\nLearns new sizes and suffixes by itself ({n_auto} learned so far, in images/glyphs_auto)."
         if digits:
             txt += f"\nMissing digits: {' '.join(digits)} - teach them when they show up."
         self.glyph_lbl.configure(text=txt)
@@ -2991,7 +3373,7 @@ class App:
         parts = []
         for n in sorted(self.accounts):
             a = self.accounts[n]
-            v = parse_cash(a.get("raw", ""))
+            v = a.get("cash_now")
             parts.append(f"{n}:  {fmt_cash(v)}" if v is not None else f"{n}:  can't read  (sees '{a.get('raw', '')}')")
         self.cash_read_lbl.configure(text="Reading now  →  " + "      ".join(parts))
 
